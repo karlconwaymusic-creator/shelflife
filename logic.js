@@ -166,6 +166,7 @@ function sanitizeAlbum(raw) {
     preRelease:  raw.preRelease === true,
   };
   if (Number.isFinite(raw.shelfFullSince)) album.shelfFullSince = raw.shelfFullSince;
+  if (Number.isFinite(raw.shelfSince)) album.shelfSince = raw.shelfSince;
   return album;
 }
 
@@ -237,6 +238,41 @@ function shopSearchUrl(a, cfg = settings) {
   return base + encodeURIComponent([a.artist, a.title, format].filter(Boolean).join(' '));
 }
 
+// ─── Time on the shelf ────────────────────────────────────────────────────────
+// When the album's current stay on the shelf began. `shelfSince` is recorded
+// whenever an album moves onto the shelf (promotion, Move to Shelf, restore).
+// Without it the best estimate is when it was added — or its release day if
+// that came later, i.e. it waited in Pre-Releases first.
+function shelfStart(a) {
+  if (Number.isFinite(a.shelfSince)) return a.shelfSince;
+  if (!Number.isFinite(a.addedAt)) return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(a.releaseDate || '');
+  const released = m ? new Date(+m[1], +m[2] - 1, +m[3]).getTime() : 0;
+  return Math.max(a.addedAt, released);
+}
+
+// "3 weeks on shelf": completed weeks, counted in local calendar days.
+function shelfAgeText(a, now = Date.now()) {
+  const start = shelfStart(a);
+  if (start === null) return '';
+  const day = t => { const d = new Date(t); return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000; };
+  const weeks = Math.floor(Math.max(0, day(now) - day(start)) / 7);
+  return weeks < 1 ? 'Less than a week on shelf' : `${weeks} week${weeks === 1 ? '' : 's'} on shelf`;
+}
+
+// ─── Vinted ───────────────────────────────────────────────────────────────────
+function vintedSearchUrl(a, cfg = settings) {
+  const format = cfg.preferredFormat || SETTINGS_DEFAULTS.preferredFormat;
+  return 'https://www.vinted.ie/catalog?search_text=' + encodeURIComponent([a.artist, a.title, format].filter(Boolean).join(' '));
+}
+
+// Android: ask for the Vinted app (package fr.vinted) by name, and fall back to
+// the same search on the website if it isn't installed.
+function vintedIntentUrl(webUrl) {
+  return 'intent://' + webUrl.replace(/^https:\/\//, '') +
+    '#Intent;scheme=https;package=fr.vinted;S.browser_fallback_url=' + encodeURIComponent(webUrl) + ';end';
+}
+
 // ─── Pre-release promotion (the rule behind checkPreReleases in app.js) ────────
 // Mutates `albums` in place. Returns which albums were promoted to the shelf so
 // the caller can move them to the front once the loop is over.
@@ -257,6 +293,7 @@ function applyPreReleaseRules(albums, shelfSize, now = Date.now(), today = local
       // Room available — promote straight to the shelf, whether this is the
       // first time we've noticed it released or it's been waiting a while.
       a.preRelease = false;
+      a.shelfSince = now;
       delete a.shelfFullSince;
       changed = true;
       promotedIds.push(a.id);

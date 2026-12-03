@@ -11,7 +11,7 @@ const NAMES = [
   'uid', 'localISODate', 'isPreRelease', 'formatReleaseDate', 'extractAlbumId', 'toSpotifyUri',
   'normAlbumKey', 'albumLocation', 'albumSection', 'isAlbumOrEp', 'toSearchResult', 'cleanStr',
   'sanitizeAlbum', 'sanitizeSettings', 'parseBackup', 'describeBackup', 'parseReleasePage',
-  'shopSearchUrl', 'applyPreReleaseRules', 'findExistingIn', 'mergeAlbums',
+  'shopSearchUrl', 'shelfStart', 'shelfAgeText', 'vintedSearchUrl', 'vintedIntentUrl', 'applyPreReleaseRules', 'findExistingIn', 'mergeAlbums',
 ];
 const src = fs.readFileSync(new URL('../logic.js', import.meta.url), 'utf8');
 // Run in this process's own context so objects it creates compare cleanly in assertions.
@@ -417,4 +417,49 @@ test('mergeAlbums gives clashing ids a fresh id', () => {
 test('uid returns unique ids', () => {
   const ids = new Set(Array.from({ length: 200 }, () => L.uid()));
   assert.equal(ids.size, 200);
+});
+
+// ─── time on the shelf ─────────────────────────────────────────────────────────
+const local = (y, m, d, h = 12) => new Date(y, m - 1, d, h).getTime();
+
+test('shelfAgeText counts completed weeks by calendar day', () => {
+  const a = album({ shelfSince: local(2026, 10, 1, 23) });
+  assert.equal(L.shelfAgeText(a, local(2026, 10, 1, 23)), 'Less than a week on shelf');
+  assert.equal(L.shelfAgeText(a, local(2026, 10, 7)), 'Less than a week on shelf');
+  assert.equal(L.shelfAgeText(a, local(2026, 10, 8, 0)), '1 week on shelf');
+  assert.equal(L.shelfAgeText(a, local(2026, 10, 14)), '1 week on shelf');
+  assert.equal(L.shelfAgeText(a, local(2026, 10, 15)), '2 weeks on shelf');
+  assert.equal(L.shelfAgeText(a, local(2026, 12, 3)), '9 weeks on shelf', 'across a clock change');
+  assert.equal(L.shelfAgeText(a, local(2026, 9, 1)), 'Less than a week on shelf', 'never negative');
+});
+
+test('shelfStart: recorded date wins, else added date, or release day if later', () => {
+  assert.equal(L.shelfStart(album({ shelfSince: 500, addedAt: 100 })), 500);
+  assert.equal(L.shelfStart(album({ addedAt: local(2026, 10, 1), releaseDate: '2020-01-01' })), local(2026, 10, 1));
+  assert.equal(L.shelfStart(album({ addedAt: local(2026, 10, 1), releaseDate: '2026-10-23' })), local(2026, 10, 23, 0));
+  assert.equal(L.shelfStart(album({ addedAt: local(2026, 10, 1), releaseDate: '2027' })), local(2026, 10, 1));
+  assert.equal(L.shelfStart({}), null);
+  assert.equal(L.shelfAgeText({}), '');
+});
+
+test('promotion from Pre-Releases starts the shelf clock, and backups keep it', () => {
+  const a = pre({ addedAt: 1 });
+  rules([a]);
+  assert.equal(a.shelfSince, NOW);
+  assert.equal(L.sanitizeAlbum(a).shelfSince, NOW);
+  assert.equal('shelfSince' in L.sanitizeAlbum({ title: 'T', shelfSince: 'x' }), false);
+});
+
+// ─── Vinted ────────────────────────────────────────────────────────────────────
+test('vintedSearchUrl searches artist, title and preferred format', () => {
+  assert.equal(L.vintedSearchUrl({ artist: 'Radiohead', title: 'Kid A' }, { preferredFormat: 'CD' }), 'https://www.vinted.ie/catalog?search_text=Radiohead%20Kid%20A%20CD');
+  assert.equal(L.vintedSearchUrl({ artist: '', title: 'X' }, { preferredFormat: '' }), 'https://www.vinted.ie/catalog?search_text=X%20Vinyl');
+});
+
+test('vintedIntentUrl targets the Vinted app with a web fallback, and titles cannot break out', () => {
+  const web = L.vintedSearchUrl({ artist: 'A;end #Intent;package=evil', title: 'B & C' }, { preferredFormat: 'Vinyl' });
+  const intent = L.vintedIntentUrl(web);
+  assert.ok(intent.startsWith('intent://www.vinted.ie/catalog?search_text='));
+  assert.equal(intent.split('#').length, 2);
+  assert.ok(intent.endsWith('#Intent;scheme=https;package=fr.vinted;S.browser_fallback_url=' + encodeURIComponent(web) + ';end'));
 });

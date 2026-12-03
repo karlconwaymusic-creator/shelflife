@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = 'v90'; // bump alongside sw.js CACHE and the ?v= query strings in index.html
+const APP_VERSION = 'v91'; // bump alongside sw.js CACHE and the ?v= query strings in index.html
 
 // ─── State ────────────────────────────────────────────────────────────────────
 let albums = [];
@@ -540,6 +540,8 @@ const $ctxTitle      = document.getElementById('contextTitle');
 const $ctxArtist     = document.getElementById('contextArtist');
 const $ctxWiki       = document.getElementById('ctxWiki');
 const $ctxBuy        = document.getElementById('ctxBuy');
+const $ctxVinted     = document.getElementById('ctxVinted');
+const $ctxShelfAge   = document.getElementById('contextShelfAge');
 const $ctxVinyl      = document.getElementById('ctxVinyl');
 const $ctxVinylLbl   = document.getElementById('ctxVinylLabel');
 const $ctxMoveToShelf = document.getElementById('ctxMoveToShelf');
@@ -977,6 +979,7 @@ function restoreAlbum(id) {
   const a = albums.find(a => a.id === id);
   if (!a) return;
   a.archived = false;
+  a.shelfSince = Date.now();
   delete a.ghostUntil; // it's a real shelf card now — no placeholder needed
   save();
   render();
@@ -1074,6 +1077,9 @@ function openContextMenu(id) {
   }
   $ctxTitle.textContent = a.title;
   $ctxArtist.textContent = buildCtxSub(a);
+  const age = currentView === 'shelf' ? shelfAgeText(a) : '';
+  $ctxShelfAge.textContent = age;
+  $ctxShelfAge.hidden = !age;
   // "Remove from..." names the Get Physical section/wishlist. "Buy on..."
   // names the format itself, so it tracks the Preferred Format setting —
   // "Buy on Vinyl" or "Buy on CD" — rather than being hardcoded to Vinyl.
@@ -1087,6 +1093,7 @@ function openContextMenu(id) {
   const inArchive = currentView === 'archive';
   const inVinyl   = currentView === 'vinyl';
   $ctxBuy.classList.toggle('context-btn--hidden', !inVinyl);                // Buy: vinyl only
+  $ctxVinted.classList.toggle('context-btn--hidden', !inVinyl);             // Vinted: vinyl only
   $ctxVinyl.classList.toggle('context-btn--hidden', false);                // now shown everywhere, incl. Archive
   $ctxArchive.classList.toggle('context-btn--hidden', inArchive || inVinyl);
   $ctxRemove.classList.toggle('context-btn--hidden', inArchive || inVinyl);
@@ -1098,13 +1105,14 @@ function openContextMenu(id) {
   // around, since $ctxVinyl/$ctxWiki etc. are reused across every view.
   const ORDER_BY_VIEW = {
     shelf:      { wiki: 0, vinyl: 1, archive: 2, remove: 3 },
-    vinyl:      { wiki: 0, buy: 1, vinyl: 2 },
+    vinyl:      { wiki: 0, buy: 1, vinted: 2, vinyl: 3 },
     prerelease: { wiki: 0, vinyl: 1, moveToShelf: 2, archive: 3, remove: 4 },
     archive:    { wiki: 0, restore: 1, vinyl: 2, delete: 3 }, // Restore to Shelf, Buy on Vinyl, Delete
   };
   const ord = ORDER_BY_VIEW[currentView] || ORDER_BY_VIEW.shelf;
   $ctxWiki.style.order        = ord.wiki        ?? 0;
   $ctxBuy.style.order         = ord.buy         ?? 0;
+  $ctxVinted.style.order      = ord.vinted      ?? 0;
   $ctxVinyl.style.order       = ord.vinyl       ?? 0;
   $ctxMoveToShelf.style.order = ord.moveToShelf ?? 0;
   $ctxArchive.style.order     = ord.archive     ?? 0;
@@ -1533,6 +1541,7 @@ function bindEvents() {
     if (!a) return;
     // No shelf-size check — this reclassifies an existing album, not a new add
     a.preRelease = false;
+    a.shelfSince = Date.now();
     delete a.shelfFullSince;
     moveAlbumToFront(id); // lands at the top of the Shelf feed
     save();
@@ -1571,6 +1580,17 @@ function bindEvents() {
     if (!a) return;
     window.open(shopSearchUrl(a), '_blank');
     closeContextMenu();
+  });
+
+  $ctxVinted.addEventListener('click', () => {
+    const id = pendingContextId;
+    if (!id) return;
+    const a = albums.find(a => a.id === id);
+    if (!a) return;
+    const web = vintedSearchUrl(a);
+    closeContextMenu();
+    if (/android/i.test(navigator.userAgent)) window.location.href = vintedIntentUrl(web);
+    else window.open(web, '_blank'); // elsewhere the link itself opens the app if the system allows
   });
 
   $ctxVinyl.addEventListener('click', () => {

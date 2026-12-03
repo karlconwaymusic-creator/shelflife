@@ -431,6 +431,14 @@ main { padding: 0; }
   text-overflow: ellipsis;
 }
 
+.context-shelf-age {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--accent);
+  margin-top: 4px;
+}
+.context-shelf-age[hidden] { display: none; }
+
 .context-label {
   font-size: 0.75rem;
   color: var(--text3);
