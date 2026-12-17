@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = 'v96'; // bump alongside sw.js CACHE and the ?v= query strings in index.html
+const APP_VERSION = 'v97'; // bump alongside sw.js CACHE and the ?v= query strings in index.html
 
 // ─── State ────────────────────────────────────────────────────────────────────
 let albums = [];
@@ -1035,7 +1035,7 @@ function openContextMenu(id) {
   // Each view exposes its own set of actions in the long-press menu.
   const inArchive = currentView === 'archive';
   const inVinyl   = currentView === 'vinyl';
-  $ctxSpotify.classList.toggle('context-btn--hidden', !a.spotifyUrl);        // Play on Spotify: only when a link is stored
+  $ctxSpotify.classList.toggle('context-btn--hidden', !a.spotifyUrl || inArchive || inVinyl); // Play on Spotify: Shelf and Pre-Releases only (Archive and Get Physical carry no listening links, by design)
   $ctxEdit.classList.toggle('context-btn--hidden', currentView !== 'prerelease'); // Edit details: Pre-Releases only
   $ctxBuy.classList.toggle('context-btn--hidden', !inVinyl);                // Buy: vinyl only
   $ctxVinted.classList.toggle('context-btn--hidden', !inVinyl);             // Vinted: vinyl only
