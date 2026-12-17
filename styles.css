@@ -1169,3 +1169,19 @@ main { padding: 0; }
 }
 .suggest-btn[aria-pressed="true"] { background: rgba(29,185,84,0.12); border-color: var(--accent); }
 .settings-desc a { color: var(--accent); }
+
+/* ─── Spotify logo (official white full logo, unaltered; 72px wide = above the 70px minimum) ─── */
+.spotify-logo { display: block; width: 72px; height: auto; }
+.spotify-logo--menu { margin-left: auto; }
+/* Credit shows only while Spotify results or a Spotify preview are on screen */
+.spotify-credit {
+  display: none;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  margin-top: 14px;
+  padding: 10px 0; /* clear space around the logo (half its height) */
+  color: var(--text2);
+  font-size: 0.78rem;
+}
+#searchPane:has(#searchResults:not([hidden]), #albumPreview:not([hidden])) .spotify-credit { display: flex; }

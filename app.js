@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = 'v95'; // bump alongside sw.js CACHE and the ?v= query strings in index.html
+const APP_VERSION = 'v96'; // bump alongside sw.js CACHE and the ?v= query strings in index.html
 
 // ─── State ────────────────────────────────────────────────────────────────────
 let albums = [];
@@ -452,6 +452,7 @@ const $ctxWiki       = document.getElementById('ctxWiki');
 const $ctxBuy        = document.getElementById('ctxBuy');
 const $ctxVinted     = document.getElementById('ctxVinted');
 const $ctxEdit       = document.getElementById('ctxEdit');
+const $ctxSpotify    = document.getElementById('ctxSpotify');
 const $fetchLoadingText = document.getElementById('fetchLoadingText');
 const $detailSuggestions = document.getElementById('detailSuggestions');
 const $editSheet     = document.getElementById('editSheet');
@@ -1034,6 +1035,7 @@ function openContextMenu(id) {
   // Each view exposes its own set of actions in the long-press menu.
   const inArchive = currentView === 'archive';
   const inVinyl   = currentView === 'vinyl';
+  $ctxSpotify.classList.toggle('context-btn--hidden', !a.spotifyUrl);        // Play on Spotify: only when a link is stored
   $ctxEdit.classList.toggle('context-btn--hidden', currentView !== 'prerelease'); // Edit details: Pre-Releases only
   $ctxBuy.classList.toggle('context-btn--hidden', !inVinyl);                // Buy: vinyl only
   $ctxVinted.classList.toggle('context-btn--hidden', !inVinyl);             // Vinted: vinyl only
@@ -1054,6 +1056,7 @@ function openContextMenu(id) {
   };
   const ord = ORDER_BY_VIEW[currentView] || ORDER_BY_VIEW.shelf;
   $ctxWiki.style.order        = ord.wiki        ?? 0;
+  $ctxSpotify.style.order     = ord.wiki        ?? 0; // sits straight after Wikipedia (later in the markup)
   $ctxEdit.style.order        = ord.edit        ?? 0;
   $ctxBuy.style.order         = ord.buy         ?? 0;
   $ctxVinted.style.order      = ord.vinted      ?? 0;
@@ -1529,6 +1532,13 @@ function bindEvents() {
     closeContextMenu();
   });
 
+  $ctxSpotify.addEventListener('click', () => {
+    const a = albums.find(x => x.id === pendingContextId);
+    if (!a?.spotifyUrl) return;
+    closeContextMenu();
+    window.location.href = toSpotifyUri(a.spotifyUrl);
+  });
+
   $ctxEdit.addEventListener('click', () => {
     const id = pendingContextId;
     if (!id) return;
@@ -1948,7 +1958,7 @@ function renderSearchResults(results, q) {
     setSearchStatus(`No albums or EPs found for “${q}”. You can also paste a Spotify link into the box above.`);
     return;
   }
-  setSearchStatus(`${results.length} result${results.length === 1 ? '' : 's'} from Spotify. Select one to add.`);
+  setSearchStatus(`${results.length} result${results.length === 1 ? '' : 's'}. Select one to add.`);
 
   const today = localISODate();
   results.forEach((r, i) => {
@@ -2053,7 +2063,7 @@ async function selectSearchResult(r) {
     $fetchError.classList.add('fetch-error--info');
     $fetchError.hidden = false;
   }
-  setSearchStatus(`${searchShown.length} result${searchShown.length === 1 ? '' : 's'} from Spotify. ${fetchedAlbum.title} selected.`);
+  setSearchStatus(`${searchShown.length} result${searchShown.length === 1 ? '' : 's'}. ${fetchedAlbum.title} selected.`);
   refreshSearchSelectionUI();
   $submitBtn.disabled = false;
 }
