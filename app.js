@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = 'v92'; // bump alongside sw.js CACHE and the ?v= query strings in index.html
+const APP_VERSION = 'v93'; // bump alongside sw.js CACHE and the ?v= query strings in index.html
 
 // ─── State ────────────────────────────────────────────────────────────────────
 let albums = [];
@@ -361,6 +361,27 @@ async function resolveDetails(data) {
   return r;
 }
 
+// When MusicBrainz was too busy at the moment of adding, try again a little later
+// while the app is still open (20 s, 1 min, 3 min) and fill the details in quietly.
+// (The same lookup also runs each time the app opens — see backfillPreReleaseMeta.)
+let DETAIL_RETRY_DELAYS = [20000, 60000, 180000];
+function retryDetailsLater(id, n = 0) {
+  if (n >= DETAIL_RETRY_DELAYS.length) return;
+  setTimeout(async () => {
+    const a = albums.find(x => x.id === id);
+    if (!a || (a.artist && (a.releaseDate || !a.preRelease))) return; // gone, or already complete
+    const r = await lookupAlbumDetails(a.title, a.artist || '', !!a.preRelease);
+    if (r.status === 'match' && fillMissingDetails(a, r.pick)) {
+      save();
+      checkPreReleases();
+      render();
+      showToast(`Found details for ${a.title}`);
+    } else if (r.status === 'error') {
+      retryDetailsLater(id, n + 1);
+    }
+  }, DETAIL_RETRY_DELAYS[n]);
+}
+
 // Pre-releases and not-yet-out albums that are missing their artist or date:
 // try MusicBrainz once per app open and fill in what is clearly right. Never
 // overwrites anything already there. Label is fetched in the same pass (the
@@ -645,6 +666,9 @@ async function processPendingShare() {
   if (verdict.status === 'choose') {
     showToast(`Added ${data.title} — pick the right artist`);
     setTimeout(() => openEditDetails(album.id, verdict.choices), 400);
+  } else if (verdict.status === 'error') {
+    showToast(`Added ${data.title} — MusicBrainz is busy, trying again shortly`);
+    retryDetailsLater(album.id);
   } else if (!album.artist || (isPre && !album.releaseDate)) {
     showToast(`Added ${data.title} — long-press it to add the ${album.artist ? 'release date' : 'artist and date'}`);
   } else {

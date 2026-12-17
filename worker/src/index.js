@@ -165,8 +165,10 @@ async function handleMusicBrainz(url, env, cors) {
   const gap = Number.isFinite(Number(env.MB_MIN_GAP_MS)) && env.MB_MIN_GAP_MS !== undefined ? Number(env.MB_MIN_GAP_MS) : 1100;
   const retryDelay = env.MB_RETRY_MS !== undefined ? Number(env.MB_RETRY_MS) : 1500;
 
+  // MusicBrainz often answers "busy" (503) when its shared load is high, so try up to
+  // three times with a growing pause before giving up.
   let res = null;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 3; attempt++) {
     if (!(await mbWaitTurn(gap))) return json({ error: 'musicbrainz_busy' }, 503, { ...cors, 'Retry-After': '5' });
     try {
       res = await fetch(target, {
@@ -178,7 +180,7 @@ async function handleMusicBrainz(url, env, cors) {
       const timedOut = err?.name === 'TimeoutError' || err?.name === 'AbortError';
       return json({ error: timedOut ? 'musicbrainz_timeout' : 'musicbrainz_unreachable' }, timedOut ? 504 : 502, cors);
     }
-    if ((res.status === 503 || res.status === 429) && attempt === 0) { await sleep(retryDelay); continue; }
+    if ((res.status === 503 || res.status === 429) && attempt < 2) { await sleep(retryDelay * (attempt + 1)); continue; }
     break;
   }
   if (res.status === 503 || res.status === 429) return json({ error: 'musicbrainz_busy' }, 503, { ...cors, 'Retry-After': '5' });

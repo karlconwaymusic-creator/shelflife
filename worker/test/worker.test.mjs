@@ -219,17 +219,17 @@ test('mb: repeated lookups are answered from memory', async () => {
   assert.equal(calls.length, 2);
 });
 
-test('mb: a busy answer is retried once, then reported cleanly', async () => {
+test('mb: a busy answer is retried up to three times, then reported cleanly', async () => {
   let n = 0;
-  let { worker, calls } = await setup(() => (++n === 1 ? new Response('busy', { status: 503 }) : mbOk([mbGroup()])));
-  assert.equal((await worker.fetch(mbReq({ title: 'Fudge' }), MB_ENV)).status, 200);
-  assert.equal(calls.length, 2);
+  let { worker, calls } = await setup(() => (++n < 3 ? new Response('busy', { status: 503 }) : mbOk([mbGroup()])));
+  assert.equal((await worker.fetch(mbReq({ title: 'Fudge' }), MB_ENV)).status, 200, 'succeeds on the third try');
+  assert.equal(calls.length, 3);
   ({ worker, calls } = await setup(() => new Response('busy', { status: 503 })));
   const res = await worker.fetch(mbReq({ title: 'Fudge' }), MB_ENV);
   assert.equal(res.status, 503);
   assert.deepEqual(await res.json(), { error: 'musicbrainz_busy' });
   assert.equal(res.headers.get('Retry-After'), '5');
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
 });
 
 test('mb: other failures pass through as clean errors', async () => {

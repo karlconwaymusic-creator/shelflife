@@ -1,11 +1,11 @@
 // LPQ service worker — network-first for app shell, network-only for external images
-const CACHE = 'lpq-v92';
+const CACHE = 'lpq-v93';
 const SHELL = [
   './',
   './index.html',
-  './styles.css?v=92',
-  './logic.js?v=92',
-  './app.js?v=92',
+  './styles.css?v=93',
+  './logic.js?v=93',
+  './app.js?v=93',
   './manifest.json',
   './icon.svg',
   './icon-maskable.svg',
