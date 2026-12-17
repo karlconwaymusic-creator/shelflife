@@ -12,7 +12,7 @@
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icon.svg">
-  <link rel="stylesheet" href="styles.css?v=97">
+  <link rel="stylesheet" href="styles.css?v=98">
   <!-- SW bootstrap — inline so it runs from the always-fresh index.html,
        not from potentially-stale cached app.js -->
   <script>
@@ -368,7 +368,8 @@
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <polyline points="17 11 12 6 7 11"/><line x1="12" y1="6" x2="12" y2="18"/>
           </svg>
-          <span>Restore to Shelf</span>
+          <span id="ctxRestoreLabel">Restore to Shelf</span>
+          <img id="ctxRestoreLogo" class="spotify-logo spotify-logo--menu" src="spotify-logo-white.svg" alt="" width="72" height="20" hidden>
         </button>
         <button id="ctxDelete" class="context-btn context-btn--danger context-btn--hidden">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -500,7 +501,7 @@
     </div>
   </div>
 
-  <script src="logic.js?v=97"></script>
-  <script src="app.js?v=97"></script>
+  <script src="logic.js?v=98"></script>
+  <script src="app.js?v=98"></script>
 </body>
 </html>

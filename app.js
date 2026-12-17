@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = 'v97'; // bump alongside sw.js CACHE and the ?v= query strings in index.html
+const APP_VERSION = 'v98'; // bump alongside sw.js CACHE and the ?v= query strings in index.html
 
 // ─── State ────────────────────────────────────────────────────────────────────
 let albums = [];
@@ -472,6 +472,8 @@ const $ctxMoveToShelf = document.getElementById('ctxMoveToShelf');
 const $ctxArchive    = document.getElementById('ctxArchive');
 const $ctxRemove     = document.getElementById('ctxRemove');
 const $ctxRestore    = document.getElementById('ctxRestore');
+const $ctxRestoreLbl = document.getElementById('ctxRestoreLabel');
+const $ctxRestoreLogo = document.getElementById('ctxRestoreLogo');
 const $ctxDelete     = document.getElementById('ctxDelete');
 const $ctxRemoveLbl  = document.getElementById('ctxRemoveLabel');
 
@@ -1042,7 +1044,13 @@ function openContextMenu(id) {
   $ctxVinyl.classList.toggle('context-btn--hidden', false);                // now shown everywhere, incl. Archive
   $ctxArchive.classList.toggle('context-btn--hidden', inArchive || inVinyl);
   $ctxRemove.classList.toggle('context-btn--hidden', inArchive || inVinyl);
-  $ctxRestore.classList.toggle('context-btn--hidden', !inArchive);
+  // Restore to Shelf: Archive always; Get Physical only for an archived album that still has a Spotify link
+  // (that is the only way to listen to it, so the row says so and carries the Spotify logo).
+  const restoreFromVinyl = inVinyl && a.archived && !!a.spotifyUrl;
+  $ctxRestore.classList.toggle('context-btn--hidden', !(inArchive || restoreFromVinyl));
+  const restoreSpotify = !!a.spotifyUrl && (inArchive || restoreFromVinyl);
+  $ctxRestoreLbl.textContent = restoreSpotify ? 'Restore to Shelf to listen on Spotify' : 'Restore to Shelf';
+  $ctxRestoreLogo.hidden = !restoreSpotify;
   $ctxDelete.classList.toggle('context-btn--hidden', !inArchive);
 
   // .context-actions is a flex column; visual stacking order is controlled
@@ -1050,7 +1058,7 @@ function openContextMenu(id) {
   // around, since $ctxVinyl/$ctxWiki etc. are reused across every view.
   const ORDER_BY_VIEW = {
     shelf:      { wiki: 0, vinyl: 1, archive: 2, remove: 3 },
-    vinyl:      { wiki: 0, buy: 1, vinted: 2, vinyl: 3 },
+    vinyl:      { wiki: 0, buy: 1, vinted: 2, restore: 3, vinyl: 4 },
     prerelease: { wiki: 0, edit: 1, vinyl: 2, moveToShelf: 3, archive: 4, remove: 5 },
     archive:    { wiki: 0, restore: 1, vinyl: 2, delete: 3 }, // Restore to Shelf, Buy on Vinyl, Delete
   };
