@@ -1141,3 +1141,31 @@ main { padding: 0; }
   color: var(--text2);
 }
 .import-undo span { flex: 1 1 160px; }
+
+
+/* ─── Edit details, suggestions and credits ───────────────────────────────── */
+.edit-album { font-size: 0.95rem; font-weight: 600; color: var(--text); margin-bottom: 14px; overflow-wrap: anywhere; }
+.edit-status { min-height: 1.2em; margin-top: 10px; font-size: 0.86rem; color: var(--text2); }
+.edit-status.is-error { color: rgb(255,69,58); }
+#editForm .field-group { margin-bottom: 14px; }
+#editFind { margin-top: 2px; }
+#editSuggestWrap { margin-bottom: 14px; }
+.suggest-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.suggest-list[hidden] { display: none !important; }
+.suggest-btn {
+  min-height: 48px;
+  padding: 8px 14px;
+  background: var(--surface2);
+  color: var(--text);
+  border: 1.5px solid transparent;
+  border-radius: 12px;
+  font-family: inherit;
+  font-size: 0.92rem;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+.suggest-btn[aria-pressed="true"] { background: rgba(29,185,84,0.12); border-color: var(--accent); }
+.settings-desc a { color: var(--accent); }

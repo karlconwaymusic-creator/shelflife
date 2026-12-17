@@ -1,8 +1,11 @@
-// LPQ Spotify proxy. Holds the Spotify client credentials (Worker secrets
+// LPQ proxy. Holds the Spotify client credentials (Worker secrets
 // SPOTIFY_CLIENT_ID / SPOTIFY_CLIENT_SECRET), does the client-credentials token
-// fetch itself, and exposes two read-only endpoints to the LPQ app:
+// fetch itself, and exposes read-only endpoints to the LPQ app:
 //   GET /album/:id          -> Spotify GET /v1/albums/:id   (body passed through)
 //   GET /search?q=&limit=   -> Spotify GET /v1/search?type=album
+//   GET /mb/albums?title=&artist=&limit=
+//                           -> MusicBrainz release-group search, trimmed to the
+//                              fields LPQ uses (needs no Spotify credentials)
 // Only origins listed in ALLOWED_ORIGINS (comma-separated) are served.
 
 const TOKEN_URL = 'https://accounts.spotify.com/api/token';
@@ -91,9 +94,108 @@ async function spotifyGet(env, path) {
   }
 }
 
+// ─── MusicBrainz album lookup ──────────────────────────────────────────────────
+// MusicBrainz is free for non-commercial use with no key, but asks for a
+// descriptive User-Agent and at most one request per second per source address.
+// Every LPQ user reaches it through this Worker's shared address, so requests
+// are spaced out here, recent answers are remembered, and a "busy" answer (503)
+// gets one retry. Core MusicBrainz data (titles, artists, dates) is public domain.
+const MB_URL = 'https://musicbrainz.org/ws/2/release-group/';
+const MB_USER_AGENT = 'LPQ/1.0 ( https://karlconwaymusic-creator.github.io/shelflife/ )';
+const MB_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const MB_CACHE_MAX = 200;
+const MB_MAX_QUEUE_MS = 8000;
+const mbCache = new Map(); // key -> { at, body }
+let mbNextSlot = 0;
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function mbWaitTurn(gapMs) {
+  const now = Date.now();
+  const slot = Math.max(now, mbNextSlot);
+  if (slot - now > MB_MAX_QUEUE_MS) return false; // too many waiting: tell the app we're busy
+  mbNextSlot = slot + gapMs;
+  if (slot > now) await sleep(slot - now);
+  return true;
+}
+
+const luceneQuote = s => '"' + String(s).replace(/[\\"]/g, '\\$&') + '"';
+const isLatin = s => !/[^\u0000-\u024F\u1E00-\u1EFF\u2000-\u206F\s]/.test(s);
+
+// Name to show for a credited artist. Native-script credits (e.g. 吉村弘) are
+// swapped for an English alias, or the Latin sort name ("Yoshimura, Hiroshi").
+function artistDisplayName(credit) {
+  const a = credit.artist || {};
+  const credited = credit.name || a.name || '';
+  if (isLatin(credited)) return credited;
+  const aliases = a.aliases || [];
+  const en = aliases.find(x => /^en/i.test(x.locale || '') && x.primary && x.name) || aliases.find(x => /^en/i.test(x.locale || '') && x.name);
+  if (en) return en.name;
+  const sort = a['sort-name'] || '';
+  const m = /^([^,]+), ([^,]+)$/.exec(sort);
+  if (m && isLatin(sort)) return `${m[2]} ${m[1]}`;
+  return credited;
+}
+
+function normalizeMbGroup(g) {
+  const artist = (g['artist-credit'] || []).map(c => artistDisplayName(c) + (c.joinphrase || '')).join('').trim();
+  return {
+    id: g.id,
+    title: g.title,
+    artist,
+    primaryType: g['primary-type'] || null,
+    secondaryTypes: g['secondary-types'] || [],
+    date: g['first-release-date'] || null,
+    score: typeof g.score === 'number' ? g.score : null,
+  };
+}
+
+async function handleMusicBrainz(url, env, cors) {
+  const title = (url.searchParams.get('title') || '').trim();
+  const artist = (url.searchParams.get('artist') || '').trim();
+  if (!title || title.length > 200 || artist.length > 200) return json({ error: 'invalid_query' }, 400, cors);
+  const limit = Math.min(Math.max(parseInt(url.searchParams.get('limit') || '5', 10) || 5, 1), 10);
+
+  const key = `${title.toLowerCase()}|${artist.toLowerCase()}|${limit}`;
+  const hit = mbCache.get(key);
+  if (hit && Date.now() - hit.at < MB_CACHE_TTL_MS) return json(hit.body, 200, cors);
+
+  const query = `releasegroup:${luceneQuote(title)}` + (artist ? ` AND artist:${luceneQuote(artist)}` : '');
+  const target = `${MB_URL}?${new URLSearchParams({ query, fmt: 'json', limit: String(limit) })}`;
+  const gap = Number.isFinite(Number(env.MB_MIN_GAP_MS)) && env.MB_MIN_GAP_MS !== undefined ? Number(env.MB_MIN_GAP_MS) : 1100;
+  const retryDelay = env.MB_RETRY_MS !== undefined ? Number(env.MB_RETRY_MS) : 1500;
+
+  let res = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (!(await mbWaitTurn(gap))) return json({ error: 'musicbrainz_busy' }, 503, { ...cors, 'Retry-After': '5' });
+    try {
+      res = await fetch(target, {
+        headers: { 'User-Agent': MB_USER_AGENT, 'Accept': 'application/json' },
+        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+        cf: { cacheTtl: 3600, cacheEverything: true },
+      });
+    } catch (err) {
+      const timedOut = err?.name === 'TimeoutError' || err?.name === 'AbortError';
+      return json({ error: timedOut ? 'musicbrainz_timeout' : 'musicbrainz_unreachable' }, timedOut ? 504 : 502, cors);
+    }
+    if ((res.status === 503 || res.status === 429) && attempt === 0) { await sleep(retryDelay); continue; }
+    break;
+  }
+  if (res.status === 503 || res.status === 429) return json({ error: 'musicbrainz_busy' }, 503, { ...cors, 'Retry-After': '5' });
+  if (!res.ok) return json({ error: 'musicbrainz_error', upstreamStatus: res.status }, 502, cors);
+
+  let data;
+  try { data = await res.json(); } catch { return json({ error: 'musicbrainz_error', upstreamStatus: res.status }, 502, cors); }
+  const body = { results: (data['release-groups'] || []).map(normalizeMbGroup) };
+  if (mbCache.size >= MB_CACHE_MAX) mbCache.delete(mbCache.keys().next().value);
+  mbCache.set(key, { at: Date.now(), body });
+  return json(body, 200, cors);
+}
+
 async function handle(request, env, origin) {
   const url = new URL(request.url);
   const cors = corsHeaders(origin);
+  if (url.pathname === '/mb/albums') return handleMusicBrainz(url, env, cors);
   let path;
 
   const albumMatch = url.pathname.match(/^\/album\/([^/]+)$/);

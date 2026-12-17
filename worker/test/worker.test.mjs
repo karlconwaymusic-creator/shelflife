@@ -168,3 +168,101 @@ test('the client secret never appears in any response', async () => {
     assert.ok(!text.includes('dummy-secret') && !text.includes(btoa('dummy-id:dummy-secret')));
   }
 });
+
+
+// ─── MusicBrainz lookup ────────────────────────────────────────────────────────
+const MB_ENV = { ALLOWED_ORIGINS: ORIGIN, MB_MIN_GAP_MS: '0', MB_RETRY_MS: '0' }; // no Spotify secrets needed
+const mbGroup = (o = {}) => ({
+  id: 'id1', title: 'Fudge', score: 100, 'primary-type': 'Album', 'secondary-types': null, 'first-release-date': '2026-10-23',
+  'artist-credit': [{ name: 'Michael Kiwanuka', joinphrase: '', artist: { name: 'Michael Kiwanuka', 'sort-name': 'Kiwanuka, Michael', aliases: [] } }], ...o,
+});
+const mbOk = groups => new Response(JSON.stringify({ 'release-groups': groups }), { status: 200 });
+const mbReq = q => req('/mb/albums?' + new URLSearchParams(q));
+
+test('mb: searches MusicBrainz with an identifying User-Agent, trims results, needs no Spotify secrets', async () => {
+  const { worker, calls } = await setup(() => mbOk([mbGroup()]));
+  const res = await worker.fetch(mbReq({ title: 'Fudge', artist: 'Michael Kiwanuka' }), MB_ENV);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('Access-Control-Allow-Origin'), ORIGIN);
+  assert.deepEqual(await res.json(), { results: [{ id: 'id1', title: 'Fudge', artist: 'Michael Kiwanuka', primaryType: 'Album', secondaryTypes: [], date: '2026-10-23', score: 100 }] });
+  assert.equal(calls.length, 1);
+  const u = new URL(calls[0].url);
+  assert.equal(u.origin + u.pathname, 'https://musicbrainz.org/ws/2/release-group/');
+  assert.equal(u.searchParams.get('query'), 'releasegroup:"Fudge" AND artist:"Michael Kiwanuka"');
+  assert.equal(u.searchParams.get('fmt'), 'json');
+  assert.match(calls[0].opts.headers['User-Agent'], /^LPQ\/\d.* \( https:\/\/.+ \)$/);
+});
+
+test('mb: quotes and backslashes in titles are escaped, artist is optional', async () => {
+  const { worker, calls } = await setup(() => mbOk([]));
+  await worker.fetch(mbReq({ title: 'The "Best" \\ Of' }), MB_ENV);
+  assert.equal(new URL(calls[0].url).searchParams.get('query'), 'releasegroup:"The \\"Best\\" \\\\ Of"');
+});
+
+test('mb: native-script artists get an English name', async () => {
+  const jp = { name: '吉村弘', joinphrase: '', artist: { name: '吉村弘', 'sort-name': 'Yoshimura, Hiroshi', aliases: [{ name: 'Хіроші Йошімура', locale: 'uk', primary: true }, { name: 'Hiroshi Yoshimura', locale: 'en', primary: true }] } };
+  const noAlias = { name: '吉村弘', joinphrase: '', artist: { name: '吉村弘', 'sort-name': 'Yoshimura, Hiroshi', aliases: [] } };
+  const band = { name: 'ザ・バンド', joinphrase: '', artist: { name: 'ザ・バンド', 'sort-name': 'Band, The', aliases: [] } };
+  const hopeless = { name: '吉村弘', joinphrase: '', artist: { name: '吉村弘', 'sort-name': '吉村弘', aliases: [] } };
+  const duo = [{ name: 'Alice', joinphrase: ' & ', artist: { name: 'Alice' } }, { name: 'Bob', joinphrase: '', artist: { name: 'Bob' } }];
+  const { worker } = await setup(() => mbOk([mbGroup({ 'artist-credit': [jp] }), mbGroup({ 'artist-credit': [noAlias] }), mbGroup({ 'artist-credit': [band] }), mbGroup({ 'artist-credit': [hopeless] }), mbGroup({ 'artist-credit': duo }), mbGroup()]));
+  const names = (await (await worker.fetch(mbReq({ title: 'x' }), MB_ENV)).json()).results.map(r => r.artist);
+  assert.deepEqual(names, ['Hiroshi Yoshimura', 'Hiroshi Yoshimura', 'The Band', '吉村弘', 'Alice & Bob', 'Michael Kiwanuka']);
+});
+
+test('mb: repeated lookups are answered from memory', async () => {
+  const { worker, calls } = await setup(() => mbOk([mbGroup()]));
+  await worker.fetch(mbReq({ title: 'Fudge' }), MB_ENV);
+  await worker.fetch(mbReq({ title: 'FUDGE' }), MB_ENV);
+  assert.equal(calls.length, 1);
+  await worker.fetch(mbReq({ title: 'Fudge', artist: 'Someone' }), MB_ENV);
+  assert.equal(calls.length, 2);
+});
+
+test('mb: a busy answer is retried once, then reported cleanly', async () => {
+  let n = 0;
+  let { worker, calls } = await setup(() => (++n === 1 ? new Response('busy', { status: 503 }) : mbOk([mbGroup()])));
+  assert.equal((await worker.fetch(mbReq({ title: 'Fudge' }), MB_ENV)).status, 200);
+  assert.equal(calls.length, 2);
+  ({ worker, calls } = await setup(() => new Response('busy', { status: 503 })));
+  const res = await worker.fetch(mbReq({ title: 'Fudge' }), MB_ENV);
+  assert.equal(res.status, 503);
+  assert.deepEqual(await res.json(), { error: 'musicbrainz_busy' });
+  assert.equal(res.headers.get('Retry-After'), '5');
+  assert.equal(calls.length, 2);
+});
+
+test('mb: other failures pass through as clean errors', async () => {
+  let { worker } = await setup(() => new Response('nope', { status: 500 }));
+  let res = await worker.fetch(mbReq({ title: 'Fudge' }), MB_ENV);
+  assert.equal(res.status, 502);
+  assert.deepEqual(await res.json(), { error: 'musicbrainz_error', upstreamStatus: 500 });
+  ({ worker } = await setup(() => { throw new TypeError('fetch failed'); }));
+  assert.equal((await worker.fetch(mbReq({ title: 'Fudge' }), MB_ENV)).status, 502);
+  ({ worker } = await setup(() => { const e = new Error('t'); e.name = 'TimeoutError'; throw e; }));
+  assert.equal((await worker.fetch(mbReq({ title: 'Fudge' }), MB_ENV)).status, 504);
+  ({ worker } = await setup(() => new Response('not json', { status: 200 })));
+  assert.equal((await worker.fetch(mbReq({ title: 'Fudge' }), MB_ENV)).status, 502);
+});
+
+test('mb: requests are spaced out so MusicBrainz sees at most one a second', async () => {
+  const times = [];
+  const { worker } = await setup(() => { times.push(Date.now()); return mbOk([]); });
+  const env = { ...MB_ENV, MB_MIN_GAP_MS: '80' };
+  await Promise.all(['a', 'b', 'c'].map(t => worker.fetch(mbReq({ title: t }), env)));
+  assert.equal(times.length, 3);
+  assert.ok(times[1] - times[0] >= 70 && times[2] - times[1] >= 70, times.join(','));
+});
+
+test('mb: input is validated and the origin rule still applies', async () => {
+  const { worker, calls } = await setup(() => mbOk([]));
+  for (const q of [{}, { title: '   ' }, { title: 'x'.repeat(201) }, { title: 'x', artist: 'y'.repeat(201) }]) {
+    assert.equal((await worker.fetch(mbReq(q), MB_ENV)).status, 400, JSON.stringify(q).slice(0, 40));
+  }
+  assert.equal(calls.length, 0);
+  const evil = await worker.fetch(new Request('https://w.example/mb/albums?title=x', { headers: { Origin: 'https://evil.example' } }), MB_ENV);
+  assert.equal(evil.status, 403);
+  assert.equal(calls.length, 0);
+  await worker.fetch(mbReq({ title: 'x', limit: '999' }), MB_ENV);
+  assert.equal(new URL(calls[0].url).searchParams.get('limit'), '10');
+});

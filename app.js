@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = 'v91'; // bump alongside sw.js CACHE and the ?v= query strings in index.html
+const APP_VERSION = 'v92'; // bump alongside sw.js CACHE and the ?v= query strings in index.html
 
 // ─── State ────────────────────────────────────────────────────────────────────
 let albums = [];
@@ -84,18 +84,15 @@ async function backfillYears() {
           setRateLimit(Date.now() + retryAfter * 1000);
         } else if (res.ok) {
           viaApi = true;
-          if (await applyCatalogBackfill(a, await res.json())) changed = true;
+          if (applyCatalogBackfill(a, await res.json())) changed = true;
         }
       } catch (err) {
         console.warn('[LPQ] backfillYears API lookup failed for', a.title, err);
       }
     }
-    // API unavailable (rate-limited / blocked / 404) — the rendered page still
-    // has the artist and countdown date, so repair from that instead.
-    if (!viaApi && (!a.releaseDate || !a.artist)) {
-      const page = await scrapeAlbumPage(a.spotifyUrl.split('?')[0]);
-      if (page?.releaseDate && !a.releaseDate) { a.releaseDate = page.releaseDate; a.year = a.year || page.releaseDate.slice(0, 4); changed = true; }
-      if (page?.artist && !a.artist)           { a.artist = page.artist; changed = true; }
+    // Spotify unavailable (rate-limited / blocked / 404): try MusicBrainz for what's missing.
+    if (!viaApi && a.title && (!a.releaseDate || !a.artist)) {
+      if (await autoFillFromMusicBrainz(a)) changed = true;
     }
   }
   if (changed) { save(); render(); }
@@ -103,16 +100,12 @@ async function backfillYears() {
 
 // Fill any missing year/date/artist on `a` from a catalog API album response.
 // Returns true if anything changed.
-async function applyCatalogBackfill(a, d) {
+function applyCatalogBackfill(a, d) {
   let changed = false;
-  // A reissue/pre-save can already have a catalog entry whose release_date
-  // is the ORIGINAL recording, not the upcoming release — see
-  // scrapeAlbumPage() below for why the per-track restriction is the
-  // tell and where the true date actually lives.
-  let releaseDate = d.release_date ?? null;
-  if (releaseDate && d.tracks?.items?.some(t => t.restrictions?.reason === 'market')) {
-    releaseDate = (await scrapeCountdownDate(d.external_urls.spotify)) ?? releaseDate;
-  }
+  // A reissue/pre-save can already have a catalog entry whose release_date is
+  // the ORIGINAL recording's, not the upcoming release's (see logic.js).
+  const notYetOut = tracksSuggestUnreleased(d.tracks?.items);
+  const releaseDate = trustedReleaseDate(d.release_date ?? null, notYetOut);
   if (releaseDate && !a.year)          { a.year = releaseDate.slice(0, 4); changed = true; }
   if (releaseDate && !a.releaseDate)   { a.releaseDate = releaseDate;      changed = true; }
   if (d.artists?.length && !a.artist)  { a.artist = d.artists.map(x => x.name).join(', '); changed = true; }
@@ -231,62 +224,66 @@ function applySettingsUI() {
 // GET /v1/albums/:id, so callers handle them exactly as before.
 const SPOTIFY_PROXY = 'https://lpq-spotify.karlconwaymusic.workers.dev';
 
-// Some reissues/pre-saves already have a real catalog ID and a plain /album/
-// URL, but the catalog's release_date reflects the ORIGINAL recording, not
-// the upcoming reissue — e.g. a 1996 CD getting its first vinyl press in 2026
-// still reports release_date: '1996-06-10'. The response still gives it away
-// though: every track carries restrictions.reason === 'market' until the
-// release actually drops, which an already-released album never has. When
-// that's set, the true date only exists in Spotify's rendered page copy
-// ("Releases on <Month D, YYYY>") — resolved the same way as /prerelease/
-// pages, via r.jina.ai (see fetchPreReleaseMeta below).
-//
-// scrapeAlbumPage() also doubles as the fallback when the catalog API itself
-// is unreachable (rate-limited, blocked, token failure): the page title carries
-// the artist ("<Title> - Upcoming Album by <Artist>") and the countdown carries
-// the date, so neither depends on Spotify's Web API.
-// A page the reader hasn't seen before takes it several seconds to render
-// (2-5s measured on broadband, more on mobile data); a repeat read is cached and
-// fast. The old 6s limit was cutting off first reads of brand-new pre-releases.
-const PAGE_READ_TIMEOUT_MS = 12000;
+// ─── Album details from MusicBrainz ────────────────────────────────────────────
+// Spotify's official data has no artist or date for albums it hasn't released
+// (and its public pages must not be read by a program), so for those the artist
+// and date come from MusicBrainz via the Worker: a search by title, matched
+// conservatively (see chooseAlbumDetails in logic.js). Answers are kept in this
+// browser for a day so a repeat lookup costs nothing.
+const MB_CLIENT_CACHE_KEY = 'lpq-mb-cache';
+const MB_CLIENT_TTL_MS = 24 * 60 * 60 * 1000;
 
-// Text of a Spotify page: a direct fetch (fails fast on CORS today; kept in case
-// Spotify relaxes it), then the r.jina.ai reader. null if neither answers.
-async function readPageText(url) {
-  const attempts = [
-    () => fetch(url, { signal: AbortSignal.timeout(PAGE_READ_TIMEOUT_MS) }),
-    () => fetch('https://r.jina.ai/' + url, { signal: AbortSignal.timeout(PAGE_READ_TIMEOUT_MS) }),
-  ];
-  for (const attempt of attempts) {
-    try {
-      const res = await attempt();
-      if (!res.ok) continue;
-      const text = await res.text();
-      if (text) return text;
-    } catch (err) {
-      console.log('[LPQ] page read attempt failed:', url, err?.message || err);
-    }
+function mbCacheRead() {
+  try { return JSON.parse(localStorage.getItem(MB_CLIENT_CACHE_KEY) || '{}'); } catch { return {}; }
+}
+function mbCacheWrite(cache) {
+  const keys = Object.keys(cache);
+  if (keys.length > 60) for (const k of keys.sort((x, y) => cache[x].at - cache[y].at).slice(0, keys.length - 60)) delete cache[k];
+  try { localStorage.setItem(MB_CLIENT_CACHE_KEY, JSON.stringify(cache)); } catch {}
+}
+
+// Candidates for a title (and artist, if known). Returns null if MusicBrainz couldn't be reached.
+async function searchMusicBrainz(title, artist = '') {
+  const key = normAlbumKey(title) + '|' + normAlbumKey(artist);
+  const cache = mbCacheRead();
+  if (cache[key] && Date.now() - cache[key].at < MB_CLIENT_TTL_MS) return cache[key].results;
+  try {
+    const res = await fetch(`${SPOTIFY_PROXY}/mb/albums?` + new URLSearchParams({ title, artist, limit: '10' }), { signal: AbortSignal.timeout(15000) });
+    if (!res.ok) return null;
+    const results = (await res.json()).results || [];
+    cache[key] = { at: Date.now(), results };
+    mbCacheWrite(cache);
+    return results;
+  } catch (err) {
+    console.log('[LPQ] MusicBrainz lookup failed:', err?.message || err);
+    return null;
   }
-  return null;
 }
 
-async function scrapeAlbumPage(albumUrl) {
-  return parseReleasePage(await readPageText(albumUrl));
+// What MusicBrainz says about an album: { status: 'match'|'choose'|'none'|'error', pick?, choices? }
+async function lookupAlbumDetails(title, artist, expectUnreleased) {
+  const candidates = await searchMusicBrainz(title, artist);
+  if (candidates === null) return { status: 'error' };
+  return chooseAlbumDetails(title, artist, candidates, { expectUnreleased });
 }
 
-async function scrapeCountdownDate(albumUrl) {
-  return (await scrapeAlbumPage(albumUrl))?.releaseDate ?? null;
+// Quietly fill an album's missing artist/date when there is exactly one sensible match.
+async function autoFillFromMusicBrainz(a) {
+  const r = await lookupAlbumDetails(a.title, a.artist || '', !!a.preRelease);
+  return r.status === 'match' ? fillMissingDetails(a, r.pick) : false;
 }
 
-// Turn a catalog API album response into the shape fetchSpotifyAlbum returns,
-// correcting release_date for the not-actually-out-yet case above.
-async function catalogToResult(d) {
-  let releaseDate = d.release_date ?? null;
-  const notYetOut = d.tracks?.items?.some(t => t.restrictions?.reason === 'market');
-  if (notYetOut) {
-    const countdown = await scrapeCountdownDate(d.external_urls.spotify);
-    if (countdown) releaseDate = countdown;
-  }
+// ─── Spotify album lookup ─────────────────────────────────────────────────────
+// Spotify catalog calls go through the lpq-spotify Cloudflare Worker, which
+// holds the client credentials (and also serves the MusicBrainz lookup above).
+// Same response bodies/status codes as Spotify's GET /v1/albums/:id, so callers
+// handle them exactly as before.
+// Turn a catalog API album response into the shape fetchSpotifyAlbum returns.
+// An album whose tracks are still locked is flagged notYetOut and a past
+// release_date on it (a reissue's original date) is not believed.
+function catalogToResult(d) {
+  const notYetOut = tracksSuggestUnreleased(d.tracks?.items);
+  const releaseDate = trustedReleaseDate(d.release_date ?? null, notYetOut);
   return {
     title:       d.name,
     artist:      d.artists.map(a => a.name).join(', '),
@@ -295,191 +292,83 @@ async function catalogToResult(d) {
     year:        releaseDate ? releaseDate.slice(0, 4) : null,
     releaseDate: releaseDate,
     label:       d.label ?? null,
+    notYetOut,
+    partialLookup: notYetOut && !releaseDate, // date unknown: the person may need to supply it
   };
 }
 
 async function fetchSpotifyAlbum(albumId, rawUrl) {
-  // /prerelease/ IDs are never in the catalog (always 404), so skip the
-  // catalog round-trips entirely: scrape the embed page (artist, date,
-  // 640px art) with oEmbed in parallel as a title/thumbnail safety net.
-  if (rawUrl.includes('/prerelease/')) {
-    const [meta, oe] = (await Promise.allSettled([
-      fetchPreReleaseMeta(rawUrl),
-      fetch('https://open.spotify.com/oembed?url=' + encodeURIComponent(rawUrl))
-        .then(r => (r.ok ? r.json() : null)),
-    ])).map(r => (r.status === 'fulfilled' ? r.value : null));
+  const cleanUrl = rawUrl.split('?')[0];
+  const oembed = () => fetch('https://open.spotify.com/oembed?url=' + encodeURIComponent(rawUrl))
+    .then(r => (r.ok ? r.json() : null)).catch(() => null);
 
-    if (meta && (meta.artist || meta.releaseDate)) {
-      return {
-        title:       meta.title || oe?.title,
-        artist:      meta.artist || '',
-        art:         meta.art || oe?.thumbnail_url || null,
-        spotifyUrl:  rawUrl.split('?')[0],
-        year:        meta.releaseDate ? meta.releaseDate.slice(0, 4) : null,
-        releaseDate: meta.releaseDate,
-        label:       meta.label ?? null,
-      };
-    }
+  // /prerelease/ IDs are never in the catalog (always 404), so go straight to
+  // Spotify's official oEmbed service, which gives the title and artwork only.
+  // The artist and date come from MusicBrainz afterwards (see resolveDetails).
+  if (rawUrl.includes('/prerelease/')) {
+    const oe = await oembed();
     if (!oe?.title) throw new Error('Album not found');
     return {
       title:         oe.title,
       artist:        oe.author_name || '',
       art:           oe.thumbnail_url ?? null,
-      spotifyUrl:    rawUrl.split('?')[0],
+      spotifyUrl:    cleanUrl,
       year:          null,
       releaseDate:   null,
       label:         null,
-      partialLookup: true, // scrape failed — artist/date need manual entry
+      notYetOut:     true,
+      partialLookup: true, // artist/date still to be found
     };
   }
 
   // Try the catalog API first — gives high-res art and full metadata
   try {
     const res = await fetch(`${SPOTIFY_PROXY}/album/${albumId}`);
-    if (res.ok) {
-      const d = await res.json();
-      return await catalogToResult(d);
-    }
+    if (res.ok) return catalogToResult(await res.json());
     console.warn('[LPQ] catalog lookup failed:', res.status, albumId);
   } catch (err) {
     console.warn('[LPQ] catalog lookup error:', err?.message || err);
   }
 
-  // Fall back to oEmbed — works for pre-releases not yet in the catalog
-  const oe = await fetch(
-    'https://open.spotify.com/oembed?url=' + encodeURIComponent(rawUrl)
-  );
-  if (!oe.ok) throw new Error('Album not found');
-  const d = await oe.json();
-
-  // oEmbed html contains an embed iframe — try to extract a catalog-resolvable ID.
-  // Spotify may use /embed/album/ or /embed/prerelease/ in the src.
-  console.log('[LPQ] oEmbed html:', d.html);
-  const embedId = ((d.html || '').match(/open\.spotify\.com\/embed\/(?:album|prerelease)\/([A-Za-z0-9]+)/) || [])[1];
-  if (embedId) {
-    try {
-      const res2 = await fetch(`${SPOTIFY_PROXY}/album/${embedId}`);
-      if (res2.ok) {
-        const cd = await res2.json();
-        return await catalogToResult(cd);
-      } else {
-        console.log('[LPQ] catalog retry failed:', res2.status, 'embedId:', embedId);
-      }
-    } catch (err) {
-      console.log('[LPQ] catalog retry error:', err);
-    }
-  } else {
-    console.log('[LPQ] no embed ID found in oEmbed html');
-  }
-
-  // Catalog unreachable or album not in it yet — read artist/date off the
-  // rendered album page instead of leaving them blank.
-  const cleanUrl = rawUrl.split('?')[0];
-  const page = await scrapeAlbumPage(cleanUrl);
-  const artist = d.author_name || page?.artist || '';
-  const releaseDate = page?.releaseDate ?? null;
+  // Catalog unreachable or album not in it yet: oEmbed (title + artwork only).
+  const oe = await oembed();
+  if (!oe) throw new Error('Album not found');
   return {
-    title:         d.title,
-    artist,
-    art:           d.thumbnail_url ?? null,
+    title:         oe.title,
+    artist:        oe.author_name || '',
+    art:           oe.thumbnail_url ?? null,
     spotifyUrl:    cleanUrl,
-    year:          releaseDate ? releaseDate.slice(0, 4) : null,
-    releaseDate,
+    year:          null,
+    releaseDate:   null,
     label:         null,
-    partialLookup: !(artist && releaseDate), // flag: artist/date may need manual entry
+    partialLookup: true, // artist/date still to be found
   };
 }
 
-// ─── Pre-release metadata resolution ───────────────────────────────────────────
-// /prerelease/ IDs 404 on the catalog API and don't surface in catalog search,
-// but a real catalog album ID exists for them once Spotify mints one — visible
-// as a "Play on Spotify" link on the rendered embed page, even when search
-// can't find the album by name. Resolving to that ID and then hitting the
-// catalog API gives fully accurate title/artist/date/label/art straight from
-// Spotify itself — far more robust than parsing Spotify's internal frontend
-// JSON (embed HTML's own __NEXT_DATA__ echoes the prerelease ID, not the
-// catalog one, and breaks on any Spotify frontend redesign).
-//
-// Previously used free CORS-relay tools (corsproxy.io, allorigins.win) both
-// died within the same session — one got paywalled, one went persistently
-// unreachable (522). Replaced with r.jina.ai's Reader API: a maintained
-// commercial product (not a hobby CORS-bypass tool), with proper
-// origin-reflecting CORS headers and a generous 20 req/min rate limit,
-// verified directly against Spotify's embed pages before shipping this.
-async function fetchPreReleaseMeta(prereleaseUrl) {
-  const id = extractAlbumId(prereleaseUrl);
-  if (!id) return null;
-  const embedUrl = 'https://open.spotify.com/embed/prerelease/' + id;
-  const t = () => AbortSignal.timeout(PAGE_READ_TIMEOUT_MS);
-  const catalogLinkPattern = /open\.spotify\.com\/album\/([A-Za-z0-9]+)/;
-
-  // Read the small embed page and the full /prerelease/ page at the same time.
-  // The embed is quicker to render and usually carries everything (artist,
-  // countdown, and sometimes a catalog link); the full page is the backstop.
-  const embedRead = readPageText(embedUrl);
-  const pageRead  = scrapeAlbumPage('https://open.spotify.com/prerelease/' + id);
-
-  const embedText = await embedRead;
-  const catalogId = embedText?.match(catalogLinkPattern)?.[1] ?? null;
-  if (!catalogId) {
-    // Spotify's embed page no longer links to the catalog album for most
-    // pre-releases (its "Play on Spotify" link points back at /prerelease/),
-    // but the embed and the /prerelease/ page both carry artist and countdown.
-    const fromEmbed = parseReleasePage(embedText, { embed: true });
-    if (fromEmbed?.artist && fromEmbed?.releaseDate) {
-      return { title: null, artist: fromEmbed.artist, releaseDate: fromEmbed.releaseDate, art: null };
-    }
-    const page = await pageRead;
-    const artist = page?.artist || fromEmbed?.artist || null;
-    const releaseDate = page?.releaseDate || fromEmbed?.releaseDate || null;
-    return artist || releaseDate ? { title: null, artist, releaseDate, art: null } : null;
+// After a Spotify lookup that came back without an artist or date, ask
+// MusicBrainz. Mutates `data` when there is one clear match. Returns the
+// MusicBrainz verdict so callers can offer choices when there are several.
+async function resolveDetails(data) {
+  if (data.artist && data.releaseDate) return { status: 'complete' };
+  const expectUnreleased = !!data.notYetOut || isPreReleaseResult(data);
+  const r = await lookupAlbumDetails(data.title, data.artist || '', expectUnreleased);
+  if (r.status === 'match') {
+    if (!data.artist && r.pick.artist) data.artist = r.pick.artist;
+    const date = usableReleaseDate(r.pick.date);
+    if (!data.releaseDate && date) { data.releaseDate = date; data.year = data.year || date.slice(0, 4); }
+    data.partialLookup = !(data.artist && data.releaseDate);
   }
-
-  // Full, accurate metadata straight from Spotify's own catalog API. Its
-  // release_date is a plain YYYY-MM-DD, unlike the embed page's ambiguous
-  // vantage-dependent ISO instant — no timezone-anchoring math needed here.
-  try {
-    const res = await fetch(`${SPOTIFY_PROXY}/album/${catalogId}`, { signal: t() });
-    if (!res.ok) return null;
-    const d = await res.json();
-    return {
-      title:       d.name ?? null,
-      artist:      d.artists?.map(x => x.name).join(', ') || null,
-      releaseDate: d.release_date ?? null,
-      // No `label` here — Spotify's catalog API returns null for it on every
-      // album regardless of auth path (confirmed directly against this same
-      // resolved ID). Labels come from MusicBrainz — see backfillPreReleaseMeta().
-      art:         d.images?.[0]?.url ?? null,
-    };
-  } catch (err) {
-    console.log('[LPQ] catalog lookup for resolved prerelease id failed:', err?.message || err);
-    return null;
-  }
+  return r;
 }
 
-// Refresh artist / release date for every pre-release with a /prerelease/ URL,
-// once per boot. Always re-scrapes rather than only filling gaps: it corrects
-// dates stored a day early by the old UTC-slicing bug, and picks up release
-// dates Spotify has shifted since the album was added.
-//
-// Label is fetched from MusicBrainz right here rather than left to the
-// separately-scheduled backfillLabels() pass: that pass builds its
-// needs-a-label list synchronously at call time, before this function's own
-// async artist/title updates have saved — so on an album whose artist/title
-// only just got filled in by THIS pass, backfillLabels() would already have
-// skipped it and it wouldn't catch up until the next app load.
+// Pre-releases and not-yet-out albums that are missing their artist or date:
+// try MusicBrainz once per app open and fill in what is clearly right. Never
+// overwrites anything already there. Label is fetched in the same pass (the
+// separately-scheduled backfillLabels() has already taken its snapshot by now).
 async function backfillPreReleaseMeta() {
-  const needs = albums.filter(a => a.preRelease && a.spotifyUrl?.includes('/prerelease/'));
+  const needs = albums.filter(a => a.preRelease && a.title && (!a.artist || !a.releaseDate));
   for (const a of needs) {
-    const meta = await fetchPreReleaseMeta(a.spotifyUrl);
-    if (!meta) continue;
-    let changed = false;
-    if (!a.artist && meta.artist) { a.artist = meta.artist; changed = true; }
-    if (meta.releaseDate && a.releaseDate !== meta.releaseDate) {
-      a.releaseDate = meta.releaseDate;
-      a.year = meta.releaseDate.slice(0, 4);
-      changed = true;
-    }
+    let changed = await autoFillFromMusicBrainz(a);
     if (a.label == null && a.artist && a.title) {
       a.label = await fetchLabelFromMusicBrainz(a.artist, a.title); // '' if no match
       changed = true;
@@ -541,6 +430,19 @@ const $ctxArtist     = document.getElementById('contextArtist');
 const $ctxWiki       = document.getElementById('ctxWiki');
 const $ctxBuy        = document.getElementById('ctxBuy');
 const $ctxVinted     = document.getElementById('ctxVinted');
+const $ctxEdit       = document.getElementById('ctxEdit');
+const $fetchLoadingText = document.getElementById('fetchLoadingText');
+const $detailSuggestions = document.getElementById('detailSuggestions');
+const $editSheet     = document.getElementById('editSheet');
+const $editForm      = document.getElementById('editForm');
+const $editClose     = document.getElementById('editClose');
+const $editAlbumName = document.getElementById('editAlbumName');
+const $editSuggestWrap = document.getElementById('editSuggestWrap');
+const $editSuggestions = document.getElementById('editSuggestions');
+const $editArtist    = document.getElementById('editArtist');
+const $editDate      = document.getElementById('editDate');
+const $editFind      = document.getElementById('editFind');
+const $editStatus    = document.getElementById('editStatus');
 const $ctxShelfAge   = document.getElementById('contextShelfAge');
 const $ctxVinyl      = document.getElementById('ctxVinyl');
 const $ctxVinylLbl   = document.getElementById('ctxVinylLabel');
@@ -693,13 +595,20 @@ async function processPendingShare() {
     return;
   }
   done();
+
+  // Missing the artist or date (e.g. a pre-release)? Ask MusicBrainz before adding.
+  let verdict = { status: 'complete' };
+  if (!data.artist || (isPreReleaseResult(data) && !data.releaseDate)) {
+    showToast('Finding artist and date…');
+    verdict = await resolveDetails(data).catch(() => ({ status: 'error' }));
+  }
   try {
     const last = JSON.parse(localStorage.getItem('lpq-last-share') || '{}');
-    last.result = { title: data.title, artist: data.artist, releaseDate: data.releaseDate, partialLookup: !!data.partialLookup, spotifyUrl: data.spotifyUrl };
+    last.result = { title: data.title, artist: data.artist, releaseDate: data.releaseDate, partialLookup: !!data.partialLookup, notYetOut: !!data.notYetOut, lookup: verdict.status, spotifyUrl: data.spotifyUrl };
     localStorage.setItem('lpq-last-share', JSON.stringify(last));
   } catch {}
 
-  const isPre = isPreRelease(data.releaseDate, data.spotifyUrl);
+  const isPre = isPreReleaseResult(data);
   // Shelf-full only blocks shelf adds — pre-releases don't occupy shelf slots.
   if (!isPre) {
     const onShelf = albums.filter(a => !a.archived && !a.preRelease && !a.detached).length;
@@ -713,7 +622,7 @@ async function processPendingShare() {
   }
 
   const releaseDate = data.releaseDate ?? null;
-  albums.unshift({
+  const album = {
     id:          uid(),
     title:       data.title,
     artist:      data.artist || '',
@@ -727,11 +636,20 @@ async function processPendingShare() {
     detached:    false,
     archived:    false,
     preRelease:  isPre,
-  });
+  };
+  if (!isPre) album.shelfSince = album.addedAt;
+  albums.unshift(album);
   save();
   render();
   switchView(isPre ? 'prerelease' : 'shelf');
-  showToast(isPre ? `Added ${data.title} to Pre-Releases` : `Added ${data.title} to your shelf`);
+  if (verdict.status === 'choose') {
+    showToast(`Added ${data.title} — pick the right artist`);
+    setTimeout(() => openEditDetails(album.id, verdict.choices), 400);
+  } else if (!album.artist || (isPre && !album.releaseDate)) {
+    showToast(`Added ${data.title} — long-press it to add the ${album.artist ? 'release date' : 'artist and date'}`);
+  } else {
+    showToast(isPre ? `Added ${data.title} to Pre-Releases` : `Added ${data.title} to your shelf`);
+  }
 }
 
 // ─── Toast ────────────────────────────────────────────────────────────────────
@@ -1092,6 +1010,7 @@ function openContextMenu(id) {
   // Each view exposes its own set of actions in the long-press menu.
   const inArchive = currentView === 'archive';
   const inVinyl   = currentView === 'vinyl';
+  $ctxEdit.classList.toggle('context-btn--hidden', false);                  // Edit details: every view
   $ctxBuy.classList.toggle('context-btn--hidden', !inVinyl);                // Buy: vinyl only
   $ctxVinted.classList.toggle('context-btn--hidden', !inVinyl);             // Vinted: vinyl only
   $ctxVinyl.classList.toggle('context-btn--hidden', false);                // now shown everywhere, incl. Archive
@@ -1104,13 +1023,14 @@ function openContextMenu(id) {
   // here per-view (via style.order) rather than by moving shared DOM nodes
   // around, since $ctxVinyl/$ctxWiki etc. are reused across every view.
   const ORDER_BY_VIEW = {
-    shelf:      { wiki: 0, vinyl: 1, archive: 2, remove: 3 },
-    vinyl:      { wiki: 0, buy: 1, vinted: 2, vinyl: 3 },
-    prerelease: { wiki: 0, vinyl: 1, moveToShelf: 2, archive: 3, remove: 4 },
-    archive:    { wiki: 0, restore: 1, vinyl: 2, delete: 3 }, // Restore to Shelf, Buy on Vinyl, Delete
+    shelf:      { wiki: 0, edit: 1, vinyl: 2, archive: 3, remove: 4 },
+    vinyl:      { wiki: 0, edit: 1, buy: 2, vinted: 3, vinyl: 4 },
+    prerelease: { wiki: 0, edit: 1, vinyl: 2, moveToShelf: 3, archive: 4, remove: 5 },
+    archive:    { wiki: 0, edit: 1, restore: 2, vinyl: 3, delete: 4 }, // Edit, Restore to Shelf, Buy on Vinyl, Delete
   };
   const ord = ORDER_BY_VIEW[currentView] || ORDER_BY_VIEW.shelf;
   $ctxWiki.style.order        = ord.wiki        ?? 0;
+  $ctxEdit.style.order        = ord.edit        ?? 0;
   $ctxBuy.style.order         = ord.buy         ?? 0;
   $ctxVinted.style.order      = ord.vinted      ?? 0;
   $ctxVinyl.style.order       = ord.vinyl       ?? 0;
@@ -1398,7 +1318,7 @@ function bindSwipeNav() {
     const t = e.touches[0];
     if (t.clientX < SWIPE_EDGE_PX || t.clientX > window.innerWidth - SWIPE_EDGE_PX) return;
     if (e.target.closest('input, textarea, select, button, [contenteditable]')) return;
-    if ($overlay.classList.contains('visible') || !$modal.hidden || !$contextMenu.hidden) return;
+    if ($overlay.classList.contains('visible') || !$modal.hidden || !$editSheet.hidden || !$contextMenu.hidden) return;
     swipeStart = { x: t.clientX, y: t.clientY, at: Date.now() };
   }, { passive: true });
 
@@ -1451,21 +1371,24 @@ async function runLookupDiagnostics(rawUrl) {
     const d = await r.json();
     return `${d.name} | ${d.release_date} | restricted=${!!d.tracks?.items?.some(t => t.restrictions?.reason === 'market')}`;
   });
+  let oembedTitle = '';
   await step('2 oembed', async () => {
     const r = await fetch('https://open.spotify.com/oembed?url=' + encodeURIComponent(url));
-    return r.ok ? (await r.json()).title : 'HTTP ' + r.status;
-  });
-  const readStep = async (label, pageUrl) => step(label, async () => {
-    const r = await fetch('https://r.jina.ai/' + pageUrl, { signal: AbortSignal.timeout(PAGE_READ_TIMEOUT_MS + 8000) });
     if (!r.ok) return 'HTTP ' + r.status;
-    const text = await r.text();
-    return `${text.length} chars | releases=${(text.match(/Releases on [^\n]*/) || ['none'])[0]} | title=${(text.match(/^Title: .*$/m) || ['none'])[0]}`;
+    oembedTitle = (await r.json()).title || '';
+    return oembedTitle;
   });
-  await readStep('3 page-read', url);
-  if (isPre) await readStep('3b embed-read', 'https://open.spotify.com/embed/prerelease/' + id);
+  await step('3 musicbrainz (via proxy)', async () => {
+    if (!oembedTitle) return 'skipped — no title from step 2';
+    const r = await fetch(`${SPOTIFY_PROXY}/mb/albums?` + new URLSearchParams({ title: oembedTitle, limit: '5' }));
+    if (!r.ok) return 'HTTP ' + r.status;
+    const res = (await r.json()).results || [];
+    return `${res.length} result(s)` + (res[0] ? ` | first: ${res[0].title} - ${res[0].artist} | ${res[0].date || 'no date'}` : '');
+  });
   await step('4 full lookup', async () => {
     const r = await fetchSpotifyAlbum(id, url);
-    return `${r.title} | ${r.artist || '(no artist)'} | ${r.releaseDate || '(no date)'}`;
+    const v = await resolveDetails(r).catch(() => ({ status: 'error' }));
+    return `${r.title} | ${r.artist || '(no artist)'} | ${r.releaseDate || '(no date)'} | musicbrainz: ${v.status}`;
   });
   try {
     const last = localStorage.getItem('lpq-last-share');
@@ -1582,6 +1505,16 @@ function bindEvents() {
     closeContextMenu();
   });
 
+  $ctxEdit.addEventListener('click', () => {
+    const id = pendingContextId;
+    if (!id) return;
+    closeContextMenu();
+    setTimeout(() => openEditDetails(id), 200);
+  });
+  $editClose.addEventListener('click', closeEditDetails);
+  $editFind.addEventListener('click', findEditSuggestions);
+  $editForm.addEventListener('submit', saveEditDetails);
+
   $ctxVinted.addEventListener('click', () => {
     const id = pendingContextId;
     if (!id) return;
@@ -1642,7 +1575,8 @@ function bindEvents() {
 
   // ── Overlay closes whatever is open ──────────────────────────────────────
   $overlay.addEventListener('click', () => {
-    if (!$modal.hidden)            closeModal();
+    if (!$editSheet.hidden)        closeEditDetails();
+    else if (!$modal.hidden)       closeModal();
     else if (!$contextMenu.hidden) closeContextMenu();
   });
 
@@ -1662,7 +1596,8 @@ function bindEvents() {
   $closeBtn.addEventListener('click', closeModal);
   document.addEventListener('keydown', e => {
     if (e.key !== 'Escape') return;
-    if (!$modal.hidden)            closeModal();
+    if (!$editSheet.hidden)        closeEditDetails();
+    else if (!$modal.hidden)       closeModal();
     else if (!$contextMenu.hidden) closeContextMenu();
   });
 
@@ -1767,6 +1702,8 @@ function clearLinkUI() {
   $fetchError.classList.remove('fetch-error--info');
   $fetchError.hidden = true;
   $fetchLoading.hidden = true;
+  $detailSuggestions.replaceChildren();
+  $detailSuggestions.hidden = true;
 }
 
 // A pasted Spotify link: look it up and preview it in place of search results.
@@ -1778,11 +1715,19 @@ function startLinkLookup(rawUrl, delay = 400) {
   const onPre = currentView === 'prerelease';
   $artistField.classList.toggle('visible', onPre);
   $releaseDateField.classList.toggle('visible', onPre);
+  $fetchLoadingText.textContent = 'Looking up album…';
   $fetchLoading.hidden = false;
   linkTimer = setTimeout(async () => {
     try {
       const data = await fetchSpotifyAlbum(albumId, rawUrl);
       if (seq !== lookupSeq) return; // stale — user typed something else or closed the modal
+      // No artist, or a pre-release with no date? Ask MusicBrainz.
+      let verdict = { status: 'complete' };
+      if (!data.artist || (isPreReleaseResult(data) && !data.releaseDate)) {
+        $fetchLoadingText.textContent = 'Finding artist and date…';
+        verdict = await resolveDetails(data).catch(() => ({ status: 'error' }));
+        if (seq !== lookupSeq) return;
+      }
       fetchedAlbum = {
         title:       data.title,
         artist:      data.artist,
@@ -1791,6 +1736,7 @@ function startLinkLookup(rawUrl, delay = 400) {
         year:        data.year,
         releaseDate: data.releaseDate ?? null,
         label:       data.label ?? null,
+        notYetOut:   !!data.notYetOut,
       };
       if (fetchedAlbum.art) $previewArt.src = fetchedAlbum.art;
       else $previewArt.removeAttribute('src');
@@ -1799,20 +1745,34 @@ function startLinkLookup(rawUrl, delay = 400) {
       const isVinyl = currentView === 'vinyl';
       // If opened from the Pre-Releases tab, always treat as pre-release —
       // oEmbed albums without a /prerelease/ URL or release date won't auto-detect.
-      const isPre = !isVinyl && (isPreRelease(fetchedAlbum.releaseDate, fetchedAlbum.spotifyUrl) || currentView === 'prerelease');
+      const isPre = !isVinyl && (isPreReleaseResult(fetchedAlbum) || currentView === 'prerelease');
       const hasMeta = isPre && fetchedAlbum.releaseDate;
       $previewArtist.textContent = (fetchedAlbum.artist || '') +
         (hasMeta ? `${fetchedAlbum.artist ? ' · ' : ''}Out ${formatReleaseDate(fetchedAlbum.releaseDate)}`
                  : (fetchedAlbum.year ? `${fetchedAlbum.artist ? ' · ' : ''}${fetchedAlbum.year}` : ''));
-      if (onPre) {
-        // Pre-fill whatever we got; blank if nothing
+      // Show the artist/date boxes whenever something is still missing, on any tab.
+      const missing = !fetchedAlbum.artist || (isPre && !fetchedAlbum.releaseDate);
+      const showFields = onPre || missing;
+      $artistField.classList.toggle('visible', showFields);
+      $releaseDateField.classList.toggle('visible', showFields);
+      if (showFields) {
         $artistInput.value      = fetchedAlbum.artist || '';
         $releaseDateInput.value = fetchedAlbum.releaseDate || '';
       }
-      // If this was a /prerelease/ URL that couldn't be resolved to catalog data,
-      // show a clear notice so the user knows to fill in the missing fields
-      if (data.partialLookup && rawUrl.includes('/prerelease/')) {
-        $fetchError.textContent = 'Pre-release link — title and artwork fetched. Please fill in the artist and release date below.';
+      if (verdict.status === 'choose') {
+        renderSuggestionButtons($detailSuggestions, verdict.choices, c => {
+          $artistInput.value = c.artist;
+          const d = usableReleaseDate(c.date);
+          $releaseDateInput.value = d && /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : '';
+        });
+      }
+      // Say what's still needed, so the person knows what to do.
+      if (verdict.status === 'choose') {
+        $fetchError.textContent = 'Several albums match — pick one below, or type the artist and date.';
+      } else if (missing) {
+        $fetchError.textContent = 'Couldn\'t find the artist' + (isPre ? ' and date' : '') + ' automatically — type ' + (isPre ? 'them' : 'it') + ' below, or add it now and fix it later with Edit details.';
+      }
+      if (verdict.status === 'choose' || missing) {
         $fetchError.classList.add('fetch-error--info');
         $fetchError.hidden = false;
       } else {
@@ -1832,6 +1792,25 @@ function startLinkLookup(rawUrl, delay = 400) {
   }, delay);
 }
 
+// A row of "Artist · date" buttons; picking one calls onPick. Used while adding
+// a pasted link and in the Edit details sheet.
+function renderSuggestionButtons(container, choices, onPick) {
+  container.replaceChildren();
+  for (const c of choices) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'suggest-btn';
+    b.setAttribute('aria-pressed', 'false');
+    b.textContent = c.artist + (c.date ? ` · ${formatReleaseDate(c.date)}` : '');
+    b.addEventListener('click', () => {
+      container.querySelectorAll('.suggest-btn').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+      onPick(c);
+    });
+    container.appendChild(b);
+  }
+  container.hidden = !choices.length;
+}
+
 function clearSearchSelection() {
   selectSeq++;
   redirectToPre = false;
@@ -1846,7 +1825,7 @@ function clearSearchSelection() {
 function setAddButtonLabel() {
   const isVinyl = currentView === 'vinyl' && !redirectToPre;
   const isPre = !isVinyl && (
-    (fetchedAlbum && isPreRelease(fetchedAlbum.releaseDate, fetchedAlbum.spotifyUrl)) ||
+    (fetchedAlbum && isPreReleaseResult(fetchedAlbum)) ||
     currentView === 'prerelease' || redirectToPre
   );
   $submitBtn.textContent = isVinyl ? 'Add to Get Physical' : isPre ? 'Add to Pre-Releases' : 'Add to Shelf';
@@ -1945,7 +1924,7 @@ function renderSearchResults(results, q) {
     setSearchStatus(`No albums or EPs found for “${q}”. You can also paste a Spotify link into the box above.`);
     return;
   }
-  setSearchStatus(`${results.length} result${results.length === 1 ? '' : 's'}. Select one to add.`);
+  setSearchStatus(`${results.length} result${results.length === 1 ? '' : 's'} from Spotify. Select one to add.`);
 
   const today = localISODate();
   results.forEach((r, i) => {
@@ -2014,6 +1993,7 @@ async function selectSearchResult(r) {
   $submitBtn.disabled = true;
   $preOffer.hidden = true;
   $searchInput.blur(); // dismiss the keyboard so the Add button is reachable
+  clearLinkUI(); // a previous pick's date box and notices
   setSearchStatus('Checking release date…', { loading: true });
 
   let data = null;
@@ -2022,6 +2002,10 @@ async function selectSearchResult(r) {
       fetchSpotifyAlbum(r.id, r.spotifyUrl),
       new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 8000)),
     ]);
+    // Not out yet and no trustworthy date (a reissue)? MusicBrainz may know it.
+    if (data?.notYetOut && !data.releaseDate) {
+      await Promise.race([resolveDetails(data), new Promise(res => setTimeout(res, 12000))]);
+    }
   } catch {}
   if (seq !== selectSeq) return;
 
@@ -2030,11 +2014,22 @@ async function selectSearchResult(r) {
     artist:      data?.artist || r.artist,
     art:         data?.art ?? r.art,
     spotifyUrl:  data?.spotifyUrl || r.spotifyUrl,
-    year:        data?.year ?? r.year,
-    releaseDate: data?.releaseDate ?? r.releaseDate,
+    year:        data ? data.year : r.year,
+    // With a lookup result, its date is the one to believe (null = unknown, even
+    // if the search listing showed an old one for a reissue).
+    releaseDate: data ? (data.releaseDate ?? null) : r.releaseDate,
     label:       data?.label ?? null,
+    notYetOut:   !!data?.notYetOut,
   };
-  setSearchStatus(`${searchShown.length} result${searchShown.length === 1 ? '' : 's'}. ${fetchedAlbum.title} selected.`);
+  if (fetchedAlbum.notYetOut && !fetchedAlbum.releaseDate) {
+    // Let the person add the date now.
+    $releaseDateField.classList.add('visible');
+    $releaseDateInput.value = '';
+    $fetchError.textContent = 'Release date not found — add it here, or later with Edit details.';
+    $fetchError.classList.add('fetch-error--info');
+    $fetchError.hidden = false;
+  }
+  setSearchStatus(`${searchShown.length} result${searchShown.length === 1 ? '' : 's'} from Spotify. ${fetchedAlbum.title} selected.`);
   refreshSearchSelectionUI();
   $submitBtn.disabled = false;
 }
@@ -2043,7 +2038,7 @@ async function selectSearchResult(r) {
 function refreshSearchSelectionUI() {
   setAddButtonLabel();
   if (!fetchedAlbum) { $preOffer.hidden = true; return; }
-  const notOut = isPreRelease(fetchedAlbum.releaseDate, fetchedAlbum.spotifyUrl);
+  const notOut = isPreReleaseResult(fetchedAlbum);
   const when = fetchedAlbum.releaseDate ? ` — it releases on ${formatReleaseDate(fetchedAlbum.releaseDate)}` : '';
   if (!notOut || currentView === 'prerelease') { $preOffer.hidden = true; return; }
   $preOffer.hidden = false;
@@ -2090,6 +2085,76 @@ function bindSearchEvents() {
     $preOfferBtn.setAttribute('aria-pressed', String(redirectToPre));
     setAddButtonLabel();
   });
+}
+
+// ─── Edit details sheet ───────────────────────────────────────────────────────
+// Type an album's artist and release date, or let MusicBrainz suggest them.
+let editingId = null;
+
+function openEditDetails(id, choices = null) {
+  const a = albums.find(x => x.id === id);
+  if (!a) return;
+  editingId = id;
+  $editAlbumName.textContent = a.title;
+  $editArtist.value = a.artist || '';
+  $editDate.value = /^\d{4}-\d{2}-\d{2}$/.test(a.releaseDate || '') ? a.releaseDate : '';
+  setEditStatus('');
+  showEditSuggestions(choices);
+  $editSheet.hidden = false;
+  $overlay.classList.add('visible');
+  requestAnimationFrame(() => requestAnimationFrame(() => $editSheet.classList.add('open')));
+  setTimeout(() => (choices?.length ? $editSuggestions.querySelector('button') : $editArtist)?.focus(), 60);
+}
+
+function closeEditDetails() {
+  editingId = null;
+  $editSheet.classList.remove('open');
+  $overlay.classList.remove('visible');
+  setTimeout(() => { if (!editingId) $editSheet.hidden = true; }, 340);
+}
+
+function setEditStatus(text, error = false) {
+  $editStatus.textContent = text;
+  $editStatus.classList.toggle('is-error', error);
+}
+
+function showEditSuggestions(choices) {
+  renderSuggestionButtons($editSuggestions, choices || [], c => {
+    $editArtist.value = c.artist;
+    const d = usableReleaseDate(c.date);
+    if (d && /^\d{4}-\d{2}-\d{2}$/.test(d)) $editDate.value = d;
+  });
+  $editSuggestWrap.hidden = !(choices && choices.length);
+}
+
+async function findEditSuggestions() {
+  const a = albums.find(x => x.id === editingId);
+  if (!a) return;
+  const id = editingId;
+  $editFind.disabled = true;
+  setEditStatus('Searching MusicBrainz…');
+  const candidates = await searchMusicBrainz(a.title, $editArtist.value.trim());
+  $editFind.disabled = false;
+  if (editingId !== id) return;
+  if (candidates === null) { setEditStatus('Couldn\'t reach MusicBrainz. Check your connection, or type the details in.', true); return; }
+  const r = chooseAlbumDetails(a.title, $editArtist.value.trim(), candidates, { expectUnreleased: !!a.preRelease });
+  const choices = r.status === 'match' ? [r.pick] : r.status === 'choose' ? r.choices : [];
+  showEditSuggestions(choices);
+  setEditStatus(choices.length ? 'Tap the right one to fill the boxes, then Save.' : 'No match found. Type the details in.');
+}
+
+function saveEditDetails(e) {
+  e.preventDefault();
+  const a = albums.find(x => x.id === editingId);
+  if (!a) { closeEditDetails(); return; }
+  const changed = applyDetailsEdit(a, { artist: $editArtist.value, releaseDate: $editDate.value });
+  if (changed) {
+    save();
+    if (a.preRelease) checkPreReleases(); // a date now in the past may move it to the Shelf
+    render();
+    showToast('Saved');
+  }
+  closeEditDetails();
 }
 
 // ─── Modal ────────────────────────────────────────────────────────────────────
@@ -2146,7 +2211,7 @@ function onSubmit(e) {
 
   const isVinyl = currentView === 'vinyl' && !redirectToPre;
   // Mirror the same logic as the URL lookup — opening from Pre-Releases tab forces pre-release.
-  const isPre = !isVinyl && (isPreRelease(fetchedAlbum.releaseDate, fetchedAlbum.spotifyUrl) || currentView === 'prerelease' || redirectToPre);
+  const isPre = !isVinyl && (isPreReleaseResult(fetchedAlbum) || currentView === 'prerelease' || redirectToPre);
 
   // Shelf-full guard only applies to albums going onto the shelf.
   if (!isPre && !isVinyl && albums.filter(a => !a.archived && !a.preRelease && !a.detached).length >= settings.shelfSize) {
@@ -2155,13 +2220,13 @@ function onSubmit(e) {
       : 'Shelf full — remove an album to make room');
     return;
   }
-  // Artist / date fields are only shown for pre-releases; shelf/vinyl use whatever the API returned.
-  const artist = fetchedAlbum.artist || (currentView === 'prerelease' ? $artistInput.value.trim() : '');
-  // On the pre-release tab the date field is pre-filled but user-editable —
-  // it must win over the fetched value, not just fill a gap, so a manual
-  // correction (e.g. a reissue whose catalog date is wrong) actually sticks.
-  const manualDate = currentView === 'prerelease' ? $releaseDateInput.value || null : null;
-  const releaseDate = currentView === 'prerelease' ? (manualDate ?? fetchedAlbum.releaseDate) : fetchedAlbum.releaseDate;
+  // The artist / date boxes appear when something is missing (and always on Pre-Releases). When
+  // they're showing, what's typed in them wins, so a correction actually sticks.
+  const artistShown = $artistField.classList.contains('visible');
+  const dateShown = $releaseDateField.classList.contains('visible');
+  const artist = artistShown ? ($artistInput.value.trim() || fetchedAlbum.artist || '') : (fetchedAlbum.artist || '');
+  const typedDate = dateShown ? ($releaseDateInput.value || null) : null;
+  const releaseDate = dateShown ? (typedDate ?? fetchedAlbum.releaseDate) : fetchedAlbum.releaseDate;
   const album = {
     id:          uid(),
     title:       fetchedAlbum.title,
@@ -2179,6 +2244,7 @@ function onSubmit(e) {
     archived:    false,
     preRelease:  isPre,
   };
+  if (!isPre && !isVinyl) album.shelfSince = album.addedAt;
 
   albums.unshift(album);
   save();
@@ -2186,7 +2252,8 @@ function onSubmit(e) {
   // Say where it went when that isn't the tab you're looking at.
   const landed = isPre ? 'Pre-Releases' : isVinyl ? 'Get Physical' : 'Shelf';
   const here   = currentView === 'prerelease' ? 'Pre-Releases' : currentView === 'vinyl' ? 'Get Physical' : 'Shelf';
-  if (landed !== here) showToast(`Added ${album.title} to ${landed}`);
+  if (isPre && !album.releaseDate) showToast(`Added ${album.title} to Pre-Releases — add its release date with Edit details`);
+  else if (landed !== here) showToast(`Added ${album.title} to ${landed}`);
   closeModal();
 }
 

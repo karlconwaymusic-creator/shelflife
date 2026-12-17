@@ -210,23 +210,6 @@ function describeBackup(b) {
     (b.skipped ? ` ${b.skipped} unreadable entr${b.skipped === 1 ? 'y' : 'ies'} will be left out.` : '');
 }
 
-// Artist and countdown date from a read page. Full pages title themselves
-// "<Album> - Upcoming Album by <Artist>"; embed pages use "<Album> - <Artist>".
-function parseReleasePage(text, { embed = false } = {}) {
-  if (!text) return null;
-  let releaseDate = null;
-  const dm = text.match(/Releases on ([A-Za-z]+ \d{1,2}, \d{4})/);
-  if (dm) {
-    const parsed = new Date(dm[1]);
-    if (!isNaN(parsed)) {
-      releaseDate = `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, '0')}-${String(parsed.getDate()).padStart(2, '0')}`;
-    }
-  }
-  const am = text.match(/^Title: .+? - (?:Upcoming )?(?:Album|Single|EP|Compilation) by (.+?)(?: \| Spotify)?\s*$/m)
-          || (embed ? text.match(/^Title: .+ - (.+?)\s*$/m) : null);
-  const artist = am ? am[1].replace(/\s*\|\s*Spotify\s*$/i, '').trim() || null : null;
-  return releaseDate || artist ? { releaseDate, artist } : null;
-}
 
 // Vinyl wishlist: large square artwork on the left, artist/title/year beside.
 // Buy and Remove live in the long-press menu (same pattern as the shelf).
@@ -348,4 +331,103 @@ function mergeAlbums(existing, incoming, shelfSize) {
     added++;
   }
   return { added, dupes, toArchive };
+}
+
+// ─── Unreleased albums, as Spotify's official data shows them ─────────────────
+// Until a release drops, most of its tracks carry restrictions.reason ===
+// 'market'. A reissue can already have a catalog entry whose release_date is the
+// ORIGINAL recording's date, so that date must not be believed.
+function tracksSuggestUnreleased(items) {
+  if (!Array.isArray(items) || !items.length) return false;
+  const restricted = items.filter(t => t?.restrictions?.reason === 'market').length;
+  return restricted * 2 > items.length;
+}
+
+// The release date to trust: a past date on an album that is clearly not out yet is dropped.
+function trustedReleaseDate(releaseDate, notYetOut, today = localISODate()) {
+  if (!releaseDate) return null;
+  if (notYetOut && !isPreRelease(releaseDate, null, today)) return null;
+  return releaseDate;
+}
+
+// Should this lookup result go to Pre-Releases?
+function isPreReleaseResult(r, today = localISODate()) {
+  return !!r.notYetOut || isPreRelease(r.releaseDate, r.spotifyUrl, today);
+}
+
+// ─── Finding artist and date from MusicBrainz ─────────────────────────────────
+// A date that can safely be written: a full date, or a month/year strictly in
+// the future (a partial date for the current month would count as released).
+function usableReleaseDate(date, today = localISODate()) {
+  if (typeof date !== 'string') return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(date)) return date;
+  if (/^\d{4}-\d{2}$/.test(date)) return date > today.slice(0, 7) ? date : null;
+  if (/^\d{4}$/.test(date)) return date > today.slice(0, 4) ? date : null;
+  return null;
+}
+
+// Could a MusicBrainz date still be in the future? Unknown dates might be.
+function dateMayBeFuture(date, today = localISODate()) {
+  if (!date) return true;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(date)) return date >= today;
+  if (/^\d{4}-\d{2}$/.test(date)) return date >= today.slice(0, 7);
+  if (/^\d{4}$/.test(date)) return date >= today.slice(0, 4);
+  return false;
+}
+
+// Decide what to do with MusicBrainz candidates for an album we know the title of.
+//   match  : exactly one sensible candidate (safe to fill in automatically)
+//   choose : several (let the person pick)
+//   none   : nothing sensible (leave it alone)
+// Only exact title matches count, singles and "Various Artists" are ignored, a
+// known artist must agree, and for a not-yet-released album only candidates that
+// could still be in the future are considered — so an older record with the
+// same name can't be picked by mistake.
+function chooseAlbumDetails(title, knownArtist, candidates, { today = localISODate(), expectUnreleased = false } = {}) {
+  const wantTitle = normAlbumKey(title);
+  const wantArtist = normAlbumKey(knownArtist);
+  let list = (candidates || []).filter(c =>
+    c && c.title && c.artist &&
+    normAlbumKey(c.title) === wantTitle &&
+    normAlbumKey(c.artist) !== 'various artists' &&
+    c.primaryType !== 'Single'
+  );
+  if (wantArtist) {
+    list = list.filter(c => { const got = normAlbumKey(c.artist); return got === wantArtist || got.includes(wantArtist) || wantArtist.includes(got); });
+  }
+  if (expectUnreleased) list = list.filter(c => dateMayBeFuture(c.date, today));
+  const seen = new Set();
+  list = list.filter(c => { const k = normAlbumKey(c.artist) + '|' + (c.date || ''); if (seen.has(k)) return false; seen.add(k); return true; });
+  if (!list.length) return { status: 'none' };
+  if (list.length === 1) return { status: 'match', pick: list[0] };
+  list.sort((a, b) => (expectUnreleased ? (a.date || '9').localeCompare(b.date || '9') : (b.score || 0) - (a.score || 0)));
+  return { status: 'choose', choices: list.slice(0, 4) };
+}
+
+// Fill only what is empty (never overwrite what the person or Spotify supplied).
+function fillMissingDetails(a, pick, today = localISODate()) {
+  let changed = false;
+  if (!a.artist && pick.artist) { a.artist = pick.artist; changed = true; }
+  const date = usableReleaseDate(pick.date, today);
+  if (!a.releaseDate && date) {
+    a.releaseDate = date;
+    if (!a.year) a.year = date.slice(0, 4);
+    changed = true;
+  }
+  return changed;
+}
+
+// The Edit details sheet: artist and release date typed by the person.
+// A changed artist means any record label found for the old one is wrong, so it is looked up again.
+function applyDetailsEdit(a, { artist, releaseDate }) {
+  const newArtist = cleanStr(artist, 300);
+  const newDate = /^\d{4}-\d{2}-\d{2}$/.test(releaseDate || '') ? releaseDate : null;
+  let changed = false;
+  if (newArtist !== (a.artist || '')) { a.artist = newArtist; a.label = null; changed = true; }
+  if (newDate !== (a.releaseDate || null)) {
+    a.releaseDate = newDate;
+    if (newDate) a.year = newDate.slice(0, 4);
+    changed = true;
+  }
+  return changed;
 }

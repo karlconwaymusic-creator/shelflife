@@ -10,8 +10,8 @@ const NAMES = [
   'SETTINGS_DEFAULTS', 'MAX_ALBUMS', 'SHELF_FULL_GRACE_MS', 'BACKUP_VERSION', 'BACKUP_MAX_ALBUMS',
   'uid', 'localISODate', 'isPreRelease', 'formatReleaseDate', 'extractAlbumId', 'toSpotifyUri',
   'normAlbumKey', 'albumLocation', 'albumSection', 'isAlbumOrEp', 'toSearchResult', 'cleanStr',
-  'sanitizeAlbum', 'sanitizeSettings', 'parseBackup', 'describeBackup', 'parseReleasePage',
-  'shopSearchUrl', 'shelfStart', 'shelfAgeText', 'vintedSearchUrl', 'vintedIntentUrl', 'applyPreReleaseRules', 'findExistingIn', 'mergeAlbums',
+  'sanitizeAlbum', 'sanitizeSettings', 'parseBackup', 'describeBackup', 
+  'shopSearchUrl', 'shelfStart', 'shelfAgeText', 'vintedSearchUrl', 'vintedIntentUrl', 'applyPreReleaseRules', 'tracksSuggestUnreleased', 'trustedReleaseDate', 'isPreReleaseResult', 'usableReleaseDate', 'dateMayBeFuture', 'chooseAlbumDetails', 'fillMissingDetails', 'applyDetailsEdit', 'findExistingIn', 'mergeAlbums',
 ];
 const src = fs.readFileSync(new URL('../logic.js', import.meta.url), 'utf8');
 // Run in this process's own context so objects it creates compare cleanly in assertions.
@@ -146,31 +146,6 @@ test('findExistingIn matches by Spotify id or by title + artist', () => {
   assert.equal(L.findExistingIn(list, { id: 'x', title: 'slow hours ep', artist: 'FIONN REGAN' }), list[1], 'by title and artist, no URL stored');
   assert.equal(L.findExistingIn(list, { id: 'x', title: 'Slow Hours', artist: 'Fionn Regan' }), null);
   assert.equal(L.findExistingIn([], { id: 'x', title: 'A', artist: 'B' }), null);
-});
-
-// ─── parsing Spotify pages ─────────────────────────────────────────────────────
-const page = (title, extra = '') => `Title: ${title}\n\nURL Source: x\n\nMarkdown Content:\n${extra}`;
-
-test('parseReleasePage handles every title shape seen so far', () => {
-  assert.deepEqual(L.parseReleasePage(page('Frogs In A Pond - Upcoming Album by Surprise Chef', 'Releases on October 23, 2026')), { releaseDate: '2026-10-23', artist: 'Surprise Chef' });
-  assert.deepEqual(L.parseReleasePage(page('Frogs In A Pond - Surprise Chef', 'Releases on October 23, 2026'), { embed: true }), { releaseDate: '2026-10-23', artist: 'Surprise Chef' });
-  assert.deepEqual(L.parseReleasePage(page('Cookie Happened - Eels | Spotify'), { embed: true }), { releaseDate: null, artist: 'Eels' }, 'strips the "| Spotify" suffix');
-  assert.deepEqual(L.parseReleasePage(page('Listen to The Cat - Album by Jimmy Smith')), { releaseDate: null, artist: 'Jimmy Smith' });
-  assert.deepEqual(L.parseReleasePage(page('Berlin, Berlin - Upcoming Album by Fionn Regan | Spotify')), { releaseDate: null, artist: 'Fionn Regan' });
-  assert.deepEqual(L.parseReleasePage(page('Some Album - Upcoming Album by Jay-Z - Remix Crew')), { releaseDate: null, artist: 'Jay-Z - Remix Crew' });
-  assert.equal(L.parseReleasePage('hello'), null);
-  assert.equal(L.parseReleasePage(null), null);
-});
-
-test('parseReleasePage only trusts the embed title format when asked to', () => {
-  assert.equal(L.parseReleasePage(page('Frogs In A Pond - Surprise Chef')), null, 'plain pages need "Album by"');
-});
-
-test('parseReleasePage reads dates in any month', () => {
-  const d = s => L.parseReleasePage(page('X - Upcoming Album by Y', `Releases on ${s}`)).releaseDate;
-  assert.equal(d('January 2, 2027'), '2027-01-02');
-  assert.equal(d('December 31, 2026'), '2026-12-31');
-  assert.equal(d('February 9, 2027'), '2027-02-09');
 });
 
 // ─── pre-release promotion (this rule moves and archives albums on its own) ─────
@@ -462,4 +437,130 @@ test('vintedIntentUrl targets the Vinted app with a web fallback, and titles can
   assert.ok(intent.startsWith('intent://www.vinted.ie/catalog?search_text='));
   assert.equal(intent.split('#').length, 2);
   assert.ok(intent.endsWith('#Intent;scheme=https;package=fr.vinted;S.browser_fallback_url=' + encodeURIComponent(web) + ';end'));
+});
+
+// ─── unreleased albums (official data only) ────────────────────────────────────
+const tr = (...flags) => flags.map(f => (f ? { restrictions: { reason: 'market' } } : {}));
+
+test('tracksSuggestUnreleased: most tracks restricted means not out yet', () => {
+  assert.equal(L.tracksSuggestUnreleased(tr(false, true, true, true, true, true, true, true, true, true)), true, 'lead single playable, rest locked');
+  assert.equal(L.tracksSuggestUnreleased(tr(true, true, true)), true);
+  assert.equal(L.tracksSuggestUnreleased(tr(false, false, false)), false);
+  assert.equal(L.tracksSuggestUnreleased(tr(true, false, false, false)), false, 'one region-locked track is not a pre-release');
+  assert.equal(L.tracksSuggestUnreleased(tr(true, true, false, false)), false, 'exactly half is not "most"');
+  assert.equal(L.tracksSuggestUnreleased([]), false);
+  assert.equal(L.tracksSuggestUnreleased(undefined), false);
+  assert.equal(L.tracksSuggestUnreleased([{ restrictions: { reason: 'explicit' } }]), false);
+});
+
+test('trustedReleaseDate drops a past date on a not-yet-out album (the reissue problem)', () => {
+  assert.equal(L.trustedReleaseDate('1996-06-10', true, TODAY), null);
+  assert.equal(L.trustedReleaseDate('2026-10-17', true, TODAY), null, 'today counts as out');
+  assert.equal(L.trustedReleaseDate('2027-01-22', true, TODAY), '2027-01-22');
+  assert.equal(L.trustedReleaseDate('1996-06-10', false, TODAY), '1996-06-10');
+  assert.equal(L.trustedReleaseDate(null, true, TODAY), null);
+});
+
+test('isPreReleaseResult: not-yet-out flag, future date or /prerelease/ link', () => {
+  assert.equal(L.isPreReleaseResult({ notYetOut: true, releaseDate: null, spotifyUrl: 'https://open.spotify.com/album/x' }, TODAY), true);
+  assert.equal(L.isPreReleaseResult({ releaseDate: '2027-01-22' }, TODAY), true);
+  assert.equal(L.isPreReleaseResult({ releaseDate: null, spotifyUrl: 'https://open.spotify.com/prerelease/x' }, TODAY), true);
+  assert.equal(L.isPreReleaseResult({ releaseDate: '2019-01-01', spotifyUrl: 'https://open.spotify.com/album/x' }, TODAY), false);
+  assert.equal(L.isPreReleaseResult({ releaseDate: null, spotifyUrl: null }, TODAY), false);
+});
+
+// ─── MusicBrainz matching ──────────────────────────────────────────────────────
+const cand = (o = {}) => ({ id: 'm', title: 'Frogs In A Pond', artist: 'Surprise Chef', primaryType: 'Album', secondaryTypes: [], date: '2026-10-23', score: 100, ...o });
+const T2 = '2026-10-10';
+
+test('usableReleaseDate and dateMayBeFuture handle partial dates', () => {
+  assert.equal(L.usableReleaseDate('2027-01-22', TODAY), '2027-01-22');
+  assert.equal(L.usableReleaseDate('2026-11', TODAY), '2026-11');
+  assert.equal(L.usableReleaseDate('2026-10', TODAY), null, 'this month would count as released');
+  assert.equal(L.usableReleaseDate('2027', TODAY), '2027');
+  assert.equal(L.usableReleaseDate('2026', TODAY), null);
+  assert.equal(L.usableReleaseDate('soon', TODAY), null);
+  assert.equal(L.usableReleaseDate(null, TODAY), null);
+  assert.equal(L.dateMayBeFuture('2026-10-17', TODAY), true);
+  assert.equal(L.dateMayBeFuture('2026-10-16', TODAY), false);
+  assert.equal(L.dateMayBeFuture('2026-10', TODAY), true);
+  assert.equal(L.dateMayBeFuture('2026-09', TODAY), false);
+  assert.equal(L.dateMayBeFuture('2026', TODAY), true);
+  assert.equal(L.dateMayBeFuture(null, TODAY), true, 'no date yet could be anything');
+});
+
+test('chooseAlbumDetails: one clear unreleased match is accepted', () => {
+  const r = L.chooseAlbumDetails('frogs in a pond', '', [cand()], { today: T2, expectUnreleased: true });
+  assert.equal(r.status, 'match');
+  assert.equal(r.pick.artist, 'Surprise Chef');
+});
+
+test('chooseAlbumDetails: ignores singles, Various Artists, other titles and partial titles', () => {
+  const list = [cand({ primaryType: 'Single' }), cand({ artist: 'Various Artists' }), cand({ title: 'Frogs In A Pond (Live)' }), cand({ title: 'Frogs' })];
+  assert.equal(L.chooseAlbumDetails('Frogs In A Pond', '', list, { today: T2, expectUnreleased: true }).status, 'none');
+  assert.equal(L.chooseAlbumDetails('Frogs In A Pond', '', [cand({ primaryType: 'EP' })], { today: T2, expectUnreleased: true }).status, 'match', 'EPs count');
+});
+
+test('chooseAlbumDetails: an older album with the same name is not picked for an unreleased one', () => {
+  const old = cand({ artist: 'Some Old Band', date: '1994-03-01' });
+  assert.equal(L.chooseAlbumDetails('Frogs In A Pond', '', [old], { today: T2, expectUnreleased: true }).status, 'none');
+  const both = L.chooseAlbumDetails('Frogs In A Pond', '', [old, cand()], { today: T2, expectUnreleased: true });
+  assert.equal(both.status, 'match');
+  assert.equal(both.pick.artist, 'Surprise Chef');
+  assert.equal(L.chooseAlbumDetails('Frogs In A Pond', '', [cand({ date: null })], { today: T2, expectUnreleased: true }).status, 'match', 'undated may still be upcoming');
+});
+
+test('chooseAlbumDetails: several matches mean the person chooses', () => {
+  const list = [cand({ id: '1', artist: 'Band A', date: '2026-12-01' }), cand({ id: '2', artist: 'Band B', date: '2026-11-01' }), cand({ id: '3', artist: 'Band C', date: null })];
+  const r = L.chooseAlbumDetails('Frogs In A Pond', '', list, { today: T2, expectUnreleased: true });
+  assert.equal(r.status, 'choose');
+  assert.deepEqual(r.choices.map(c => c.id), ['2', '1', '3'], 'soonest first, undated last');
+  const many = Array.from({ length: 9 }, (_, i) => cand({ id: 'x' + i, artist: 'B' + i, date: `2027-0${(i % 9) + 1}-01` }));
+  assert.equal(L.chooseAlbumDetails('Frogs In A Pond', '', many, { today: T2, expectUnreleased: true }).choices.length, 4);
+});
+
+test('chooseAlbumDetails: a known artist must agree', () => {
+  const list = [cand({ artist: 'Surprise Chef' }), cand({ id: '2', artist: 'Other Band' })];
+  assert.equal(L.chooseAlbumDetails('Frogs In A Pond', 'surprise chef', list, { today: T2, expectUnreleased: true }).pick.artist, 'Surprise Chef');
+  assert.equal(L.chooseAlbumDetails('Frogs In A Pond', 'Nobody', list, { today: T2, expectUnreleased: true }).status, 'none');
+  assert.equal(L.chooseAlbumDetails('X', 'Radiohead', [cand({ title: 'X', artist: 'Radiohead & Friends' })], {}).status, 'match', 'credit variations');
+});
+
+test('chooseAlbumDetails: duplicates collapse; released albums rank by score', () => {
+  const same = [cand({ id: '1' }), cand({ id: '2' })];
+  assert.equal(L.chooseAlbumDetails('Frogs In A Pond', '', same, { today: T2, expectUnreleased: true }).status, 'match');
+  const rel = [cand({ id: 'a', artist: 'A', date: '2001-01-01', score: 90 }), cand({ id: 'b', artist: 'B', date: '1999-01-01', score: 100 })];
+  assert.deepEqual(L.chooseAlbumDetails('Frogs In A Pond', '', rel, { today: T2 }).choices.map(c => c.id), ['b', 'a']);
+  assert.equal(L.chooseAlbumDetails('Frogs In A Pond', '', [], { today: T2 }).status, 'none');
+  assert.equal(L.chooseAlbumDetails('Frogs In A Pond', '', undefined, {}).status, 'none');
+});
+
+test('fillMissingDetails only fills what is empty and never writes an unsafe date', () => {
+  const a = album({ artist: '', releaseDate: null, year: null });
+  assert.equal(L.fillMissingDetails(a, { artist: 'Surprise Chef', date: '2026-10-23' }, T2), true);
+  assert.deepEqual([a.artist, a.releaseDate, a.year], ['Surprise Chef', '2026-10-23', '2026']);
+  const b = album({ artist: 'Mine', releaseDate: '2027-02-02', year: '2027' });
+  assert.equal(L.fillMissingDetails(b, { artist: 'Other', date: '2026-10-23' }, T2), false);
+  assert.deepEqual([b.artist, b.releaseDate], ['Mine', '2027-02-02']);
+  const c = album({ artist: '', releaseDate: null });
+  L.fillMissingDetails(c, { artist: 'X', date: '2026-10' }, TODAY);
+  assert.equal(c.releaseDate, null, 'a this-month date would wrongly count as released');
+  assert.equal(c.artist, 'X');
+});
+
+// ─── Edit details ──────────────────────────────────────────────────────────────
+test('applyDetailsEdit: saves artist and date, re-checks the label, ignores bad dates', () => {
+  const a = album({ artist: '', releaseDate: null, year: null, label: '' });
+  assert.equal(L.applyDetailsEdit(a, { artist: '  Surprise Chef ', releaseDate: '2026-10-23' }), true);
+  assert.deepEqual([a.artist, a.releaseDate, a.year, a.label], ['Surprise Chef', '2026-10-23', '2026', null]);
+  assert.equal(L.applyDetailsEdit(a, { artist: 'Surprise Chef', releaseDate: '2026-10-23' }), false, 'nothing changed');
+  a.label = 'Concord';
+  L.applyDetailsEdit(a, { artist: 'Surprise Chef', releaseDate: '' });
+  assert.equal(a.releaseDate, null, 'clearing the date works');
+  assert.equal(a.label, 'Concord', 'label kept when the artist is unchanged');
+  L.applyDetailsEdit(a, { artist: 'Someone Else', releaseDate: 'next week' });
+  assert.equal(a.releaseDate, null, 'junk dates are ignored');
+  assert.equal(a.label, null);
+  L.applyDetailsEdit(a, { artist: 'x'.repeat(500), releaseDate: null });
+  assert.equal(a.artist.length, 300);
 });
