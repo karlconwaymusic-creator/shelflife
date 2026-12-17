@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0d0d0d">
+  <title>LPQ Privacy &amp; Terms</title>
+  <style>
+    :root { --bg:#0d0d0d; --surface:#1c1c1e; --text:#f2f2f7; --text2:#c7c7cc; --accent:#1db954; --border:rgba(255,255,255,0.09); }
+    * { box-sizing: border-box; }
+    html { background: var(--bg); }
+    body {
+      margin: 0; padding: 20px 16px 56px; background: var(--bg); color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Helvetica, Arial, sans-serif;
+      line-height: 1.55; -webkit-font-smoothing: antialiased;
+    }
+    main { max-width: 640px; margin: 0 auto; }
+    a { color: var(--accent); }
+    .back { display: inline-flex; align-items: center; min-height: 44px; font-weight: 600; text-decoration: none; }
+    h1 { font-size: 1.7rem; letter-spacing: -0.03em; margin: 8px 0 4px; }
+    h2 { font-size: 1.1rem; margin: 32px 0 8px; letter-spacing: -0.01em; }
+    p, li { color: var(--text2); }
+    .updated { color: var(--text2); font-size: 0.9rem; margin: 0 0 18px; }
+    ul { padding-left: 1.2rem; }
+    li { margin: 6px 0; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 4px 16px; margin: 12px 0; }
+    .card h3 { font-size: 0.98rem; margin: 14px 0 2px; color: var(--text); }
+    .card p { margin: 0 0 12px; }
+    .note { font-size: 0.9rem; }
+  </style>
+</head>
+<body>
+<main>
+  <a class="back" href="./">&larr; Back to LPQ</a>
+  <h1>Privacy &amp; Terms</h1>
+  <p class="updated">Last updated 17 December 2026</p>
+
+  <p>LPQ is a free, personal, non-commercial app for keeping a small shelf of albums. It has no accounts, no adverts and no tracking. This page explains what LPQ stores, what it shares, and the ground rules for using it.</p>
+
+  <h2>What LPQ keeps on your device</h2>
+  <ul>
+    <li>Your albums (title, artist, artwork link, release date, record label, which tab they are on, and when you added them), your settings, and a short-lived copy of recent lookups.</li>
+    <li>For troubleshooting, the last Spotify link shared into LPQ and the result of the last lookup or backup.</li>
+    <li>All of this lives in your own browser's storage. LPQ has no database of users or albums, and nobody at LPQ can see your shelf.</li>
+  </ul>
+
+  <h2>What leaves your device</h2>
+  <p>LPQ talks to a few other services to do its job. They can see ordinary technical details such as your internet address and browser type, and what is described below.</p>
+  <div class="card">
+    <h3>LPQ's lookup service</h3>
+    <p>When you search, add an album from a link, or LPQ looks up an artist or release date, your search text, an album's title or artist, or a Spotify album ID is sent to a small service run for LPQ on Cloudflare. It passes the request to Spotify or MusicBrainz and returns the answer. It only holds recent MusicBrainz answers in its memory for a few hours, to avoid repeat requests, and keeps no record of who looked up what. Cloudflare, which runs it, handles the requests and may keep standard technical logs.</p>
+    <h3>Spotify</h3>
+    <p>Album details and artwork come from Spotify. Searches and album lookups reach Spotify through the lookup service, so Spotify sees that service's address rather than yours. Spotify's artwork and album-title service are contacted straight from your browser, so they do see your address. Tapping an album's artwork opens it on Spotify.</p>
+    <h3>MusicBrainz</h3>
+    <p>Artists and release dates for albums Spotify can't fully describe come from MusicBrainz through the lookup service. Record labels are looked up straight from your browser, so MusicBrainz sees your address and the album and artist searched.</p>
+    <h3>Wikipedia</h3>
+    <p>Only when you tap Wikipedia on an album: your browser asks Wikipedia for the album's article.</p>
+    <h3>Your record shop and Vinted</h3>
+    <p>Only when you tap Buy or Search on Vinted: the artist, title and format are put in the web address you are sent to. Those sites then apply their own privacy policies.</p>
+    <h3>GitHub</h3>
+    <p>LPQ's pages are hosted on GitHub Pages, which may log visits as it does for any website.</p>
+  </div>
+
+  <h2>What LPQ does not do</h2>
+  <ul>
+    <li>No accounts, no logging in, and no Spotify login.</li>
+    <li>No analytics, advertising or tracking, and LPQ itself sets no cookies.</li>
+    <li>No selling or sharing of data. LPQ does not collect any to sell.</li>
+    <li>LPQ is not aimed at children.</li>
+  </ul>
+
+  <h2>Your choices</h2>
+  <ul>
+    <li><strong>Back up:</strong> Settings &rarr; Backup saves your albums and settings to a file. It contains your album list, so keep it somewhere private.</li>
+    <li><strong>Delete everything:</strong> clear LPQ's site data in your browser, or uninstall the app. Nothing is kept anywhere else.</li>
+  </ul>
+
+  <h2>Terms of use</h2>
+  <ul>
+    <li>LPQ is a personal project, offered free and as it is, with no promise that it will keep working, stay free, or be free of mistakes. Album details can be wrong or missing.</li>
+    <li>Use it for yourself. Please don't overload the lookup service or try to get around its limits.</li>
+    <li>Album details, artwork and the Spotify name and logo belong to Spotify and the rights holders. MusicBrainz's core data is public domain.</li>
+    <li>LPQ is independent. It is not made, endorsed or sponsored by Spotify, MusicBrainz, Wikipedia or Vinted. Spotify is a trademark of Spotify AB.</li>
+    <li>Features and these terms may change. The date above shows when this page was last updated.</li>
+  </ul>
+
+  <h2>Questions</h2>
+  <p>Open an issue at <a href="https://github.com/karlconwaymusic-creator/shelflife/issues" rel="noopener">github.com/karlconwaymusic-creator/shelflife</a>. Please don't include personal details in it, because it is public.</p>
+</main>
+</body>
+</html>
