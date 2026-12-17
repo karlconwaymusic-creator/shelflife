@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = 'v93'; // bump alongside sw.js CACHE and the ?v= query strings in index.html
+const APP_VERSION = 'v94'; // bump alongside sw.js CACHE and the ?v= query strings in index.html
 
 // ─── State ────────────────────────────────────────────────────────────────────
 let albums = [];
@@ -669,7 +669,7 @@ async function processPendingShare() {
   } else if (verdict.status === 'error') {
     showToast(`Added ${data.title} — MusicBrainz is busy, trying again shortly`);
     retryDetailsLater(album.id);
-  } else if (!album.artist || (isPre && !album.releaseDate)) {
+  } else if (isPre && (!album.artist || !album.releaseDate)) {
     showToast(`Added ${data.title} — long-press it to add the ${album.artist ? 'release date' : 'artist and date'}`);
   } else {
     showToast(isPre ? `Added ${data.title} to Pre-Releases` : `Added ${data.title} to your shelf`);
@@ -1034,7 +1034,7 @@ function openContextMenu(id) {
   // Each view exposes its own set of actions in the long-press menu.
   const inArchive = currentView === 'archive';
   const inVinyl   = currentView === 'vinyl';
-  $ctxEdit.classList.toggle('context-btn--hidden', false);                  // Edit details: every view
+  $ctxEdit.classList.toggle('context-btn--hidden', currentView !== 'prerelease'); // Edit details: Pre-Releases only
   $ctxBuy.classList.toggle('context-btn--hidden', !inVinyl);                // Buy: vinyl only
   $ctxVinted.classList.toggle('context-btn--hidden', !inVinyl);             // Vinted: vinyl only
   $ctxVinyl.classList.toggle('context-btn--hidden', false);                // now shown everywhere, incl. Archive
@@ -1047,10 +1047,10 @@ function openContextMenu(id) {
   // here per-view (via style.order) rather than by moving shared DOM nodes
   // around, since $ctxVinyl/$ctxWiki etc. are reused across every view.
   const ORDER_BY_VIEW = {
-    shelf:      { wiki: 0, edit: 1, vinyl: 2, archive: 3, remove: 4 },
-    vinyl:      { wiki: 0, edit: 1, buy: 2, vinted: 3, vinyl: 4 },
+    shelf:      { wiki: 0, vinyl: 1, archive: 2, remove: 3 },
+    vinyl:      { wiki: 0, buy: 1, vinted: 2, vinyl: 3 },
     prerelease: { wiki: 0, edit: 1, vinyl: 2, moveToShelf: 3, archive: 4, remove: 5 },
-    archive:    { wiki: 0, edit: 1, restore: 2, vinyl: 3, delete: 4 }, // Edit, Restore to Shelf, Buy on Vinyl, Delete
+    archive:    { wiki: 0, restore: 1, vinyl: 2, delete: 3 }, // Restore to Shelf, Buy on Vinyl, Delete
   };
   const ord = ORDER_BY_VIEW[currentView] || ORDER_BY_VIEW.shelf;
   $ctxWiki.style.order        = ord.wiki        ?? 0;
@@ -1794,7 +1794,7 @@ function startLinkLookup(rawUrl, delay = 400) {
       if (verdict.status === 'choose') {
         $fetchError.textContent = 'Several albums match — pick one below, or type the artist and date.';
       } else if (missing) {
-        $fetchError.textContent = 'Couldn\'t find the artist' + (isPre ? ' and date' : '') + ' automatically — type ' + (isPre ? 'them' : 'it') + ' below, or add it now and fix it later with Edit details.';
+        $fetchError.textContent = 'Couldn\'t find the artist' + (isPre ? ' and date' : '') + ' automatically — type ' + (isPre ? 'them' : 'it') + ' below' + (isPre ? ', or add it now and fix it later with Edit details.' : '.');
       }
       if (verdict.status === 'choose' || missing) {
         $fetchError.classList.add('fetch-error--info');
