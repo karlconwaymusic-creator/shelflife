@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = 'v98'; // bump alongside sw.js CACHE and the ?v= query strings in index.html
+const APP_VERSION = 'v99'; // bump alongside sw.js CACHE and the ?v= query strings in index.html
 
 // ─── State ────────────────────────────────────────────────────────────────────
 let albums = [];
@@ -1049,7 +1049,7 @@ function openContextMenu(id) {
   const restoreFromVinyl = inVinyl && a.archived && !!a.spotifyUrl;
   $ctxRestore.classList.toggle('context-btn--hidden', !(inArchive || restoreFromVinyl));
   const restoreSpotify = !!a.spotifyUrl && (inArchive || restoreFromVinyl);
-  $ctxRestoreLbl.textContent = restoreSpotify ? 'Restore to Shelf to listen on Spotify' : 'Restore to Shelf';
+  $ctxRestoreLbl.textContent = restoreSpotify ? 'Restore to Shelf to listen on' : 'Restore to Shelf'  // the Spotify logo that follows reads as the last word;
   $ctxRestoreLogo.hidden = !restoreSpotify;
   $ctxDelete.classList.toggle('context-btn--hidden', !inArchive);
 
