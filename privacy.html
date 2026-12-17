@@ -42,6 +42,7 @@
   <ul>
     <li>Your albums (title, artist, artwork link, release date, record label, which tab they are on, and when you added them), your settings, and a short-lived copy of recent lookups.</li>
     <li>For troubleshooting, the last Spotify link shared into LPQ and the result of the last lookup or backup.</li>
+    <li>Counts from the open-source covers trial in Settings (how many albums had a cover found, and so on), with no album names.</li>
     <li>All of this lives in your own browser's storage. LPQ has no database of users or albums, and nobody at LPQ can see your shelf.</li>
   </ul>
 
@@ -54,6 +55,8 @@
     <p>Album details and artwork come from Spotify. Searches and album lookups reach Spotify through the lookup service, so Spotify sees that service's address rather than yours. Spotify's artwork and album-title service are contacted straight from your browser, so they do see your address. Tapping an album's artwork opens it on Spotify.</p>
     <h3>MusicBrainz</h3>
     <p>Artists and release dates for albums Spotify can't fully describe come from MusicBrainz through the lookup service. Record labels are looked up straight from your browser, so MusicBrainz sees your address and the album and artist searched.</p>
+    <h3>Cover Art Archive</h3>
+    <p>Used for a trial only. When you tap "Check open-source covers" in Settings, and when you archive an album, LPQ looks the album up on MusicBrainz through the lookup service, then your browser asks coverartarchive.org (run with the Internet Archive) whether a cover exists. They see your address and the MusicBrainz ID of the album. No cover is shown or kept; LPQ saves only counts of what was found on your device.</p>
     <h3>Wikipedia</h3>
     <p>Only when you tap Wikipedia on an album: your browser asks Wikipedia for the album's article.</p>
     <h3>Your record shop and Vinted</h3>

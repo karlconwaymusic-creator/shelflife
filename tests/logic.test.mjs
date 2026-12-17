@@ -11,7 +11,7 @@ const NAMES = [
   'uid', 'localISODate', 'isPreRelease', 'formatReleaseDate', 'extractAlbumId', 'toSpotifyUri',
   'normAlbumKey', 'albumLocation', 'albumSection', 'isAlbumOrEp', 'toSearchResult', 'cleanStr',
   'sanitizeAlbum', 'sanitizeSettings', 'parseBackup', 'describeBackup', 
-  'shopSearchUrl', 'shelfStart', 'shelfAgeText', 'vintedSearchUrl', 'vintedIntentUrl', 'applyPreReleaseRules', 'tracksSuggestUnreleased', 'trustedReleaseDate', 'isPreReleaseResult', 'usableReleaseDate', 'dateMayBeFuture', 'chooseAlbumDetails', 'fillMissingDetails', 'applyDetailsEdit', 'findExistingIn', 'mergeAlbums',
+  'shopSearchUrl', 'shelfStart', 'shelfAgeText', 'vintedSearchUrl', 'vintedIntentUrl', 'applyPreReleaseRules', 'tracksSuggestUnreleased', 'trustedReleaseDate', 'isPreReleaseResult', 'usableReleaseDate', 'dateMayBeFuture', 'chooseAlbumDetails', 'fillMissingDetails', 'applyDetailsEdit', 'findExistingIn', 'mergeAlbums', 'coverCheckAlbums', 'emptyCoverCounts', 'addCoverOutcome', 'sanitizeCoverTrial', 'describeCoverCounts',
 ];
 const src = fs.readFileSync(new URL('../logic.js', import.meta.url), 'utf8');
 // Run in this process's own context so objects it creates compare cleanly in assertions.
@@ -563,4 +563,31 @@ test('applyDetailsEdit: saves artist and date, re-checks the label, ignores bad 
   assert.equal(a.label, null);
   L.applyDetailsEdit(a, { artist: 'x'.repeat(500), releaseDate: null });
   assert.equal(a.artist.length, 300);
+});
+
+// ─── Open-source cover check ─────────────────────────────────────────────────────
+test('coverCheckAlbums: only Archive and Get Physical albums, never the Shelf or Pre-Releases', () => {
+  const list = [
+    album({ title: 'On shelf' }), pre({ title: 'Coming' }),
+    album({ title: 'Archived', archived: true }), album({ title: 'Wishlist', vinyl: true }),
+    album({ title: 'Detached', vinyl: true, detached: true }), album({ title: '', archived: true }),
+  ];
+  assert.deepEqual(L.coverCheckAlbums(list).map(a => a.title), ['Archived', 'Wishlist', 'Detached']);
+});
+
+test('cover counts: tally, ignore unknown outcomes, describe', () => {
+  const c = L.emptyCoverCounts();
+  ['found', 'found', 'busy', 'noCover', 'bogus'].forEach(o => L.addCoverOutcome(c, o));
+  assert.deepEqual(c, { found: 2, noCover: 1, ambiguous: 0, noMatch: 0, busy: 1 });
+  assert.match(L.describeCoverCounts(c), /Cover found 2 .* no cover 1 .* busy 1 \(of 4\)/);
+});
+
+test('sanitizeCoverTrial: survives junk, keeps whole numbers and the last 10 runs', () => {
+  assert.deepEqual(L.sanitizeCoverTrial(null), { runs: [], moves: L.emptyCoverCounts() });
+  const raw = { runs: Array.from({ length: 12 }, (_, i) => ({ at: i + 1, counts: { found: i, busy: -3, noCover: 'x', ambiguous: 1.5 } })), moves: { found: 3, bogus: 9 } };
+  const t = L.sanitizeCoverTrial(raw);
+  assert.equal(t.runs.length, 10);
+  assert.equal(t.runs[0].at, 3, 'oldest two dropped');
+  assert.deepEqual(t.runs[9].counts, { found: 11, noCover: 0, ambiguous: 0, noMatch: 0, busy: 0 });
+  assert.deepEqual(t.moves, { found: 3, noCover: 0, ambiguous: 0, noMatch: 0, busy: 0 });
 });

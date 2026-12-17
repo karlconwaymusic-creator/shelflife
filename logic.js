@@ -431,3 +431,38 @@ function applyDetailsEdit(a, { artist, releaseDate }) {
   }
   return changed;
 }
+
+// ─── Open-source cover check (a measurement only; nothing about an album changes) ─────────────
+// Asks: for albums that have left the Shelf, could LPQ find a cover from open sources instead of Spotify?
+// Outcomes: found | noCover | ambiguous (several possible matches) | noMatch | busy (MusicBrainz didn't answer).
+const COVER_OUTCOMES = ['found', 'noCover', 'ambiguous', 'noMatch', 'busy'];
+
+// Albums in the Archive or on the Get Physical list.
+function coverCheckAlbums(albums) {
+  return albums.filter(a => a && a.title && (a.archived || a.vinyl));
+}
+
+function emptyCoverCounts() {
+  return Object.fromEntries(COVER_OUTCOMES.map(k => [k, 0]));
+}
+
+function addCoverOutcome(counts, outcome) {
+  if (COVER_OUTCOMES.includes(outcome)) counts[outcome] += 1;
+  return counts;
+}
+
+// Reads stored results defensively: only whole numbers for known outcomes, at most the last 10 runs.
+function sanitizeCoverTrial(raw) {
+  const clean = c => {
+    const out = emptyCoverCounts();
+    for (const k of COVER_OUTCOMES) { const n = Number(c?.[k]); if (Number.isInteger(n) && n >= 0 && n < 1e6) out[k] = n; }
+    return out;
+  };
+  const runs = Array.isArray(raw?.runs) ? raw.runs.slice(-10).map(r => ({ at: Number.isFinite(r?.at) ? r.at : 0, counts: clean(r?.counts) })) : [];
+  return { runs, moves: clean(raw?.moves) };
+}
+
+function describeCoverCounts(c) {
+  const total = COVER_OUTCOMES.reduce((n, k) => n + c[k], 0);
+  return `Cover found ${c.found} · no cover ${c.noCover} · several matches ${c.ambiguous} · not on MusicBrainz ${c.noMatch} · MusicBrainz busy ${c.busy} (of ${total})`;
+}
