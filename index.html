@@ -12,7 +12,7 @@
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icon.svg">
-  <link rel="stylesheet" href="styles.css?v=100">
+  <link rel="stylesheet" href="styles.css?v=101">
   <!-- SW bootstrap — inline so it runs from the always-fresh index.html,
        not from potentially-stale cached app.js -->
   <script>
@@ -192,14 +192,14 @@
         <div class="settings-row settings-row--col">
           <div class="settings-title">Lookup Diagnostics</div>
           <input type="url" id="diagUrl" class="input settings-input" placeholder="Paste a Spotify album link" autocomplete="off" inputmode="url" spellcheck="false">
-          <button type="button" id="diagRun" class="segmented-btn" style="align-self:flex-start">Run diagnostics</button>
+          <button type="button" id="diagRun" class="settings-btn" style="align-self:flex-start">Run diagnostics</button>
           <pre id="diagOut" class="settings-desc" style="white-space:pre-wrap; word-break:break-word; user-select:text;"></pre>
           <div class="settings-desc">Troubleshooting only — shows where an album lookup fails on this device.</div>
         </div>
 
         <div class="settings-row settings-row--col">
           <div class="settings-title">Open-source covers check</div>
-          <button type="button" id="coverTrialRun" class="segmented-btn" style="align-self:flex-start">Check open-source covers</button>
+          <button type="button" id="coverTrialRun" class="settings-btn" style="align-self:flex-start">Check open-source covers</button>
           <pre id="coverTrialOut" class="settings-desc" style="white-space:pre-wrap; word-break:break-word; user-select:text;"></pre>
           <div class="settings-desc">A trial, shown as counts only. It looks up the albums in your Archive and Get Physical on <a href="https://musicbrainz.org" target="_blank" rel="noopener">MusicBrainz</a> and the <a href="https://coverartarchive.org" target="_blank" rel="noopener">Cover Art Archive</a> to see how often a cover is found. Nothing about your albums changes, and it takes a few minutes. It also runs quietly when you archive an album.</div>
         </div>
@@ -508,7 +508,7 @@
     </div>
   </div>
 
-  <script src="logic.js?v=100"></script>
-  <script src="app.js?v=100"></script>
+  <script src="logic.js?v=101"></script>
+  <script src="app.js?v=101"></script>
 </body>
 </html>
