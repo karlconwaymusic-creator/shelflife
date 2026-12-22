@@ -308,7 +308,18 @@ main { padding: 0; }
 
 
 /* ─── Get | Got ───────────────────────────────────────────────────────────── */
-.side-switch { margin-bottom: 18px; }
+/* Stays under the header while the list scrolls. The header is 63px tall plus the safe area;
+   1px of overlap avoids a hairline gap. */
+.side-bar {
+  position: sticky;
+  top: calc(62px + var(--safe-t));
+  z-index: 15;
+  margin: -10px -10px 8px;
+  padding: 10px;
+  background: rgba(13,13,13,0.88);
+  backdrop-filter: saturate(180%) blur(20px);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+}
 .side-switch .segmented-btn { padding: 11px 0; font-size: 0.95rem; }
 .side-count { margin-left: 2px; font-weight: 500; opacity: 0.55; }
 .segmented-btn[aria-pressed="true"] .side-count { color: var(--accent); opacity: 1; }

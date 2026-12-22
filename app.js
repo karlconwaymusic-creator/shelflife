@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = 'v108'; // bump alongside sw.js CACHE and the ?v= query strings in index.html
+const APP_VERSION = 'v109'; // bump alongside sw.js CACHE and the ?v= query strings in index.html
 
 // ─── State ────────────────────────────────────────────────────────────────────
 let albums = [];
@@ -996,11 +996,14 @@ function renderGot(getCount) {
   }
 }
 
+const sideScroll = { get: 0, got: 0 }; // each side keeps its place
 function setPhysicalSide(side) {
+  if (side === physicalSide) { window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+  sideScroll[physicalSide] = window.scrollY;
   physicalSide = side;
   sessionStorage.setItem('lpq-physical', side);
   renderVinyl();
-  window.scrollTo(0, 0);
+  window.scrollTo(0, sideScroll[side]);
 }
 
 function renderVinyl() {
