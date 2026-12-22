@@ -631,7 +631,29 @@ test('chooseCoverMatch: the year settles a tie, otherwise it is left undecided',
   assert.equal(coverOf('Made Up', 'Fake Band', [mbg('a', 'Made Up (Deluxe)', 'Fake Band'), mbg('b', 'Made Up', 'Fake Band')]), 'b');
 });
 
+test('chooseCoverMatch: copes with other artist names, small typos, compilations and soundtracks', () => {
+  assert.equal(coverOf('Made Up - 40th Anniversary', 'Fake 100', [mbg('x', 'Made Up', 'Made Up'), mbg('a', 'Made Up', 'Fake One Hundred', { artistAliases: ['Fake 100'] })]), 'a');
+  assert.equal(coverOf('Made Up', 'Lola Naele', [mbg('a', 'Made Up', 'Lola Neale')]), 'a', 'two letters swapped');
+  assert.equal(coverOf('Made, Up', 'Charlie abc', [mbg('a', 'Made, Up', 'Charli abc')]), 'a', 'one letter extra');
+  assert.equal(coverOf('Made Up: Songs 1980-1990 (Some Label No. 3)', 'Various Artists', [mbg('a', 'Made Up: Songs 1980–1990', 'Various Artists')]), 'a');
+  assert.equal(coverOf('Made Up Original Soundtrack', 'Fake Band', [mbg('a', 'Made Up', 'Fake Band', { primaryType: null, secondaryTypes: ['Soundtrack'] })]), 'a');
+  assert.equal(coverOf('Made Up (Deluxe)', 'The Fakes', [mbg('a', 'Made Up by The Fakes', 'The Fakes')]), 'a');
+  assert.equal(coverOf('Made Up Live Recordings', 'Fake Band', [mbg('x', 'Made Up', 'Fake Band'), mbg('a', 'Made Up: Live Recordings 2003–2009', 'Fake Band')]), 'a');
+});
+
+test('chooseCoverMatch: the extra leeway does not let the wrong record in', () => {
+  assert.equal(coverOf('Made Up', 'Fake Band', [mbg('a', 'Made Up', 'Various Artists')]), 'none');
+  assert.equal(coverOf('Made Up', 'Various Artists', [mbg('a', 'Made Up', 'Fake Band')]), 'none');
+  assert.equal(coverOf('Made Up', 'Blur', [mbg('a', 'Made Up', 'Blue')]), 'none', 'short names must match exactly');
+  assert.equal(coverOf('Made Up', 'Fake Bandits', [mbg('a', 'Made Up', 'Fake Pundits')]), 'none', 'more than one letter out');
+  assert.equal(coverOf('Made Up Original Soundtrack', 'Fake Band', [mbg('a', 'Made Up', 'Fake Band')]), 'none', 'an ordinary album is not the soundtrack');
+  assert.equal(coverOf('Made Up', 'Fake Band', [mbg('a', 'Made Up by Night', 'Fake Band')]), 'none');
+  assert.equal(coverOf('Works (Symphony No. 3)', 'Fake Band', [mbg('a', 'Works (Symphony No. 5)', 'Fake Band')]), 'none');
+  assert.equal(coverOf('Made Up, Vol. 5', 'Various Artists', [mbg('a', 'Made Up, Vol. 4', 'Various Artists')]), 'none');
+});
+
 test('coverQueries: a second question only when it would differ', () => {
-  assert.deepEqual(L.coverQueries('Made Up (Deluxe Edition)', 'Fake Band'), [{ title: 'Made Up', artist: 'Fake Band' }]);
-  assert.deepEqual(L.coverQueries('Salt & Sand', 'Fake One, Fake Two'), [{ title: 'Salt & Sand', artist: 'Fake One, Fake Two' }, { title: 'Salt and Sand', artist: 'Fake One' }]);
+  assert.deepEqual(L.coverQueries('Made Up (Deluxe Edition)', 'Fake Band'), [{ title: 'Made Up', artist: 'Fake Band' }, { title: 'Made Up', artist: '' }]);
+  assert.deepEqual(L.coverQueries('Made Up', ''), [{ title: 'Made Up', artist: '' }]);
+  assert.deepEqual(L.coverQueries('Salt & Sand', 'Fake One, Fake Two'), [{ title: 'Salt & Sand', artist: 'Fake One, Fake Two' }, { title: 'Salt and Sand', artist: 'Fake One' }, { title: 'Salt & Sand', artist: '' }]);
 });

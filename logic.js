@@ -479,28 +479,58 @@ function stripEdition(title) {
 const coverKey = s => normAlbumKey((s || '').replace(/&/g, ' and ')) || (s || '').trim().toLowerCase(); // titles in other scripts have no a-z key
 const artistKey = s => coverKey(s).split(' ').filter(w => w !== 'and').join(' ');
 const withoutEp = k => k.replace(/ ep$/, '');
+const withoutYears = k => k.replace(/ \d{4} \d{4}$/, ''); // "Live Recordings 2003–2009"
+const SOUNDTRACK_END = /\s*[-–—:([]*\s*\boriginal\s+(motion picture\s+|film\s+|television\s+)?(soundtrack|score)[)\]]*$/i;
 
-// What to ask MusicBrainz: the plain title first, then (only if that finds nothing)
-// "&" and "and" swapped and just the first-named artist.
+// The album's own title without edition wording, a record label's series number such as
+// "(Some Label No. 3)", or "Original Soundtrack".
+function plainTitle(title) {
+  const t = stripEdition(title).replace(/\s*\([^()]*\w\s+No\.?\s*\d+\)$/i, '');
+  return t.replace(SOUNDTRACK_END, '').trim() || t;
+}
+
+// One letter added, missing, different or swapped with its neighbour. Only for longer names.
+function oneTypoApart(a, b) {
+  if (a === b) return true;
+  if (Math.min(a.length, b.length) < 8 || Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i++;
+  const x = a.slice(i), y = b.slice(i);
+  return x.slice(1) === y.slice(1) || x.slice(1) === y || x === y.slice(1) ||
+    (x[0] === y[1] && x[1] === y[0] && x.slice(2) === y.slice(2));
+}
+
+// What to ask MusicBrainz, each only if the one before finds nothing: the plain title; "&" and
+// "and" swapped with just the first-named artist; then the title alone, for artists listed there
+// under another name or script (chooseCoverMatch still checks the artist).
 function coverQueries(title, artist) {
-  const t = stripEdition(title).replace(/\s+EP$/i, '');
+  const t = plainTitle(title).replace(/\s+EP$/i, '');
   const a = (artist || '').trim();
   const t2 = t.includes('&') ? t.replace(/\s*&\s*/g, ' and ') : t.replace(/\s+and\s+/gi, ' & ');
   const a2 = a.split(',')[0].trim();
-  const first = { title: t, artist: a };
-  return t2 === t && a2 === a ? [first] : [first, { title: t2, artist: a2 }];
+  const list = [{ title: t, artist: a }];
+  if (t2 !== t || a2 !== a) list.push({ title: t2, artist: a2 });
+  if (a) list.push({ title: t, artist: '' });
+  return list;
 }
 
 // { status: 'match'|'choose'|'none', pick? }. The year only settles a tie, such as two self-titled albums.
 function chooseCoverMatch(title, artist, year, candidates) {
-  const want = coverKey(stripEdition(title));
+  const want = withoutYears(coverKey(stripEdition(title)));
+  const wantPlain = withoutYears(coverKey(plainTitle(title)));
+  const isSoundtrack = SOUNDTRACK_END.test(stripEdition(title));
   const wantArtist = artistKey(artist);
+  const wantVarious = /^various( artists)?$/.test(wantArtist);
   const sameArtist = got => !wantArtist || (!!got && (` ${got} `.includes(` ${wantArtist} `) || ` ${wantArtist} `.includes(` ${got} `)));
   let list = (candidates || []).filter(c => {
     if (!c || !c.id || !c.title || !c.artist || c.primaryType === 'Single') return false;
-    if (normAlbumKey(c.artist) === 'various artists' || !sameArtist(artistKey(c.artist))) return false;
-    const got = coverKey(stripEdition(c.title));
-    return got === want || (c.primaryType === 'EP' && withoutEp(got) === withoutEp(want));
+    const by = artistKey(c.artist);
+    const isVarious = by === 'various artists';
+    if (isVarious !== wantVarious) return false;
+    if (!isVarious && ![by, ...(c.artistAliases || []).map(artistKey)].some(sameArtist) && !oneTypoApart(by, wantArtist)) return false;
+    const got = withoutYears(coverKey(stripEdition(c.title)));
+    if (got === wantPlain && (!isSoundtrack || (c.secondaryTypes || []).includes('Soundtrack'))) return true;
+    return got === want || got === `${want} by ${by}` || (c.primaryType === 'EP' && withoutEp(got) === withoutEp(want));
   });
   list = list.filter((c, i) => list.findIndex(x => x.id === c.id) === i);
   const narrow = test => { const kept = list.filter(test); if (kept.length) list = kept; };

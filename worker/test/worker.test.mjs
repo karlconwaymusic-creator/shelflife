@@ -232,6 +232,20 @@ test('mb: a busy answer is retried up to three times, then reported cleanly', as
   assert.equal(calls.length, 3);
 });
 
+test('mb: only good answers may be kept by Cloudflare, never a busy one', async () => {
+  const { worker, calls } = await setup(() => mbOk([mbGroup()]));
+  await worker.fetch(mbReq({ title: 'Fudge' }), MB_ENV);
+  const cf = calls[0].opts.cf;
+  assert.equal(cf.cacheTtl, undefined, 'cacheTtl would keep errors too');
+  assert.deepEqual(cf.cacheTtlByStatus, { '200-299': 3600, '300-599': -1 });
+});
+
+test('mb: a single artist\'s other names are passed on', async () => {
+  const g = mbGroup({ 'artist-credit': [{ name: 'Fake One Hundred', joinphrase: '', artist: { name: 'Fake One Hundred', aliases: [{ name: 'Fake 100' }, { name: '百' }] } }] });
+  const { worker } = await setup(() => mbOk([g]));
+  assert.deepEqual((await (await worker.fetch(mbReq({ title: 'Fudge' }), MB_ENV)).json()).results[0].artistAliases, ['Fake 100']);
+});
+
 test('mb: other failures pass through as clean errors', async () => {
   let { worker } = await setup(() => new Response('nope', { status: 500 }));
   let res = await worker.fetch(mbReq({ title: 'Fudge' }), MB_ENV);

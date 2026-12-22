@@ -137,7 +137,15 @@ function artistDisplayName(credit) {
   return credited;
 }
 
+// Other names for a single credited artist, so "Haircut 100" can be recognised as "Haircut One Hundred".
+function artistAliases(g) {
+  const credits = g['artist-credit'] || [];
+  if (credits.length !== 1) return [];
+  return (credits[0].artist?.aliases || []).map(x => x.name).filter(n => n && isLatin(n)).slice(0, 10);
+}
+
 function normalizeMbGroup(g) {
+  const aliases = artistAliases(g);
   const artist = (g['artist-credit'] || []).map(c => artistDisplayName(c) + (c.joinphrase || '')).join('').trim();
   return {
     id: g.id,
@@ -147,6 +155,7 @@ function normalizeMbGroup(g) {
     secondaryTypes: g['secondary-types'] || [],
     date: g['first-release-date'] || null,
     score: typeof g.score === 'number' ? g.score : null,
+    ...(aliases.length ? { artistAliases: aliases } : {}),
   };
 }
 
@@ -174,7 +183,9 @@ async function handleMusicBrainz(url, env, cors) {
       res = await fetch(target, {
         headers: { 'User-Agent': MB_USER_AGENT, 'Accept': 'application/json' },
         signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
-        cf: { cacheTtl: 3600, cacheEverything: true },
+        // Only keep good answers: a plain cacheTtl also kept "busy" ones, so the retries below
+        // (and the app's later tries) got the same "busy" back for an hour.
+        cf: { cacheEverything: true, cacheTtlByStatus: { '200-299': 3600, '300-599': -1 } },
       });
     } catch (err) {
       const timedOut = err?.name === 'TimeoutError' || err?.name === 'AbortError';

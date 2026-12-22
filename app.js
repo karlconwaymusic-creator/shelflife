@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = 'v104'; // bump alongside sw.js CACHE and the ?v= query strings in index.html
+const APP_VERSION = 'v105'; // bump alongside sw.js CACHE and the ?v= query strings in index.html
 
 // ─── State ────────────────────────────────────────────────────────────────────
 let albums = [];
@@ -249,6 +249,7 @@ async function searchMusicBrainz(title, artist = '') {
   if (cache[key] && Date.now() - cache[key].at < MB_CLIENT_TTL_MS) return cache[key].results;
   try {
     const res = await fetch(`${SPOTIFY_PROXY}/mb/albums?` + new URLSearchParams({ title, artist, limit: '10' }), { signal: AbortSignal.timeout(15000) });
+    if (res.status === 400) return []; // can't be looked up (e.g. a very long title), so trying again won't help
     if (!res.ok) return null;
     const results = (await res.json()).results || [];
     cache[key] = { at: Date.now(), results };
@@ -278,6 +279,8 @@ async function autoFillFromMusicBrainz(a) {
 // (rules in logic.js). Waits for a tap on Start in Settings, then works in the background a
 // few albums at a time while LPQ is open, and carries on for albums that leave the Shelf later.
 const COVER_SWAP_KEY = 'lpq-cover-swap';
+const COVER_RULES_KEY = 'lpq-cover-rules';
+const COVER_RULES = '2'; // raise when the matching improves, so "not found" albums are looked up again
 const COVER_BATCH = 10;
 const COVER_TICK_MS = 60 * 1000;
 const COVER_BUSY_PAUSE_MS = 3 * 60 * 1000;
@@ -369,6 +372,11 @@ function renderCoverSwap() {
 
 function bindCoverSwap() {
   localStorage.removeItem('lpq-cover-trial'); // left over from the trial
+  if (localStorage.getItem(COVER_RULES_KEY) !== COVER_RULES) {
+    for (const a of albums) delete a.coverRetryAt;
+    save();
+    localStorage.setItem(COVER_RULES_KEY, COVER_RULES);
+  }
   document.getElementById('coverSwapBtn').addEventListener('click', () => {
     if (coverSwapOn()) localStorage.removeItem(COVER_SWAP_KEY);
     else { localStorage.setItem(COVER_SWAP_KEY, 'on'); coverPausedUntil = 0; }
