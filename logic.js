@@ -113,6 +113,7 @@ function normAlbumKey(s) {
 function albumLocation(a) {
   if (a.archived) return 'Archive';
   if (a.preRelease) return 'Pre-Releases';
+  if (a.detached && a.got) return 'Got';
   if (a.vinyl || a.detached) return 'Get Physical';
   return 'Shelf';
 }
@@ -160,7 +161,7 @@ function sanitizeAlbum(raw) {
     releaseDate: /^\d{4}(-\d{2}(-\d{2})?)?$/.test(String(raw.releaseDate ?? '')) ? String(raw.releaseDate) : null,
     label:       typeof raw.label === 'string' ? raw.label.trim().slice(0, 200) : null, // '' = looked up, no match
     addedAt:     Number.isFinite(raw.addedAt) ? raw.addedAt : Date.now(),
-    vinyl:       raw.vinyl === true,
+    vinyl:       raw.vinyl === true && raw.got !== true, // wanted or owned, never both
     detached:    raw.detached === true,
     archived:    raw.archived === true,
     preRelease:  raw.preRelease === true,
@@ -169,6 +170,11 @@ function sanitizeAlbum(raw) {
   if (Number.isFinite(raw.shelfSince)) album.shelfSince = raw.shelfSince;
   if (Number.isFinite(raw.coverRetryAt)) album.coverRetryAt = raw.coverRetryAt;
   if (raw.freeText === true) album.freeText = true;
+  if (raw.got === true) {
+    album.got = true;
+    album.gotFormat = GOT_FORMATS.includes(raw.gotFormat) ? raw.gotFormat : GOT_FORMATS[0];
+    album.gotAt = Number.isFinite(raw.gotAt) ? raw.gotAt : null;
+  }
   return album;
 }
 
@@ -207,8 +213,9 @@ function parseBackup(text) {
 function describeBackup(b) {
   const n = { shelf: 0, vinyl: 0, prerelease: 0, archive: 0 };
   for (const a of b.albums) n[albumSection(a)]++;
+  const got = b.albums.filter(a => a.got).length; // these are also counted in the tab they're on
   const when = b.exportedAt && !isNaN(new Date(b.exportedAt)) ? ` Saved ${formatReleaseDate(localISODate(new Date(b.exportedAt)))}.` : '';
-  return `${b.albums.length} album${b.albums.length === 1 ? '' : 's'}: ${n.shelf} on Shelf, ${n.vinyl} on Get Physical, ${n.prerelease} in Pre-Releases, ${n.archive} in Archive.${when}` +
+  return `${b.albums.length} album${b.albums.length === 1 ? '' : 's'}: ${n.shelf} on Shelf, ${n.vinyl} on Get Physical, ${n.prerelease} in Pre-Releases, ${n.archive} in Archive.${got ? ` ${got} in Got.` : ''}${when}` +
     (b.skipped ? ` ${b.skipped} unreadable entr${b.skipped === 1 ? 'y' : 'ies'} will be left out.` : '');
 }
 
@@ -297,6 +304,37 @@ function applyPreReleaseRules(albums, shelfSize, now = Date.now(), today = local
     // else: still within the grace window and shelf still full — leave as-is.
   }
   return { changed, promotedIds };
+}
+
+// ─── Get and Got ──────────────────────────────────────────────────────────────
+// Get Physical has two sides: Get (the wishlist, `vinyl`) and Got (records owned, `got`,
+// with `gotFormat` and `gotAt`, which is null for something owned already). Neither moves
+// an album off the Shelf or out of the Archive; `detached` means it is on neither of those.
+const GOT_FORMATS = ['Vinyl', 'CD'];
+
+function markGot(a, format, at) {
+  Object.assign(a, { vinyl: false, got: true, gotFormat: GOT_FORMATS.includes(format) ? format : GOT_FORMATS[0], gotAt: at ?? null });
+}
+
+function clearGot(a) { delete a.got; delete a.gotFormat; delete a.gotAt; }
+
+function moveBackToGet(a) { clearGot(a); a.vinyl = true; }
+
+// Newest first; records owned before LPQ knew about them follow, latest added first.
+function gotAlbums(albums) {
+  return albums.filter(a => a.got).sort((x, y) => (y.gotAt || 0) - (x.gotAt || 0) || (y.addedAt || 0) - (x.addedAt || 0));
+}
+
+function gotText(a) {
+  const when = a.gotAt ? new Date(a.gotAt).toLocaleDateString('en-GB', { month: 'short', year: 'numeric' }) : '';
+  return [a.gotFormat, when].filter(Boolean).join(' · ');
+}
+
+// Leaves the Shelf or Archive but stays on Get Physical. No streaming link is kept.
+function detachAlbum(a) {
+  Object.assign(a, { archived: false, preRelease: false, detached: true, spotifyUrl: null });
+  delete a.ghostUntil;
+  delete a.shelfFullSince;
 }
 
 // ─── Duplicates and import merging ────────────────────────────────────────────

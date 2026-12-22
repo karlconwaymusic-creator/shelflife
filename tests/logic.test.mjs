@@ -11,7 +11,7 @@ const NAMES = [
   'uid', 'localISODate', 'isPreRelease', 'formatReleaseDate', 'extractAlbumId', 'toSpotifyUri',
   'normAlbumKey', 'albumLocation', 'albumSection', 'isAlbumOrEp', 'toSearchResult', 'cleanStr',
   'sanitizeAlbum', 'sanitizeSettings', 'parseBackup', 'describeBackup', 
-  'shopSearchUrl', 'shelfStart', 'shelfAgeText', 'vintedSearchUrl', 'vintedIntentUrl', 'applyPreReleaseRules', 'tracksSuggestUnreleased', 'trustedReleaseDate', 'isPreReleaseResult', 'usableReleaseDate', 'dateMayBeFuture', 'chooseAlbumDetails', 'fillMissingDetails', 'applyDetailsEdit', 'findExistingIn', 'mergeAlbums', 'stripEdition', 'coverQueries', 'chooseCoverMatch', 'isFreeCover', 'freeCoverUrl', 'hasLeftShelf', 'coversDue', 'coverProgress', 'freeCoverId', 'textsDue', 'applyFreeText',
+  'shopSearchUrl', 'shelfStart', 'shelfAgeText', 'vintedSearchUrl', 'vintedIntentUrl', 'applyPreReleaseRules', 'tracksSuggestUnreleased', 'trustedReleaseDate', 'isPreReleaseResult', 'usableReleaseDate', 'dateMayBeFuture', 'chooseAlbumDetails', 'fillMissingDetails', 'applyDetailsEdit', 'findExistingIn', 'mergeAlbums', 'stripEdition', 'coverQueries', 'chooseCoverMatch', 'isFreeCover', 'freeCoverUrl', 'hasLeftShelf', 'coversDue', 'coverProgress', 'freeCoverId', 'textsDue', 'applyFreeText', 'markGot', 'clearGot', 'moveBackToGet', 'gotAlbums', 'gotText', 'detachAlbum',
 ];
 const src = fs.readFileSync(new URL('../logic.js', import.meta.url), 'utf8');
 // Run in this process's own context so objects it creates compare cleanly in assertions.
@@ -683,6 +683,44 @@ test('coverQueries: a second question only when it would differ', () => {
   assert.deepEqual(L.coverQueries('Made Up (Deluxe Edition)', 'Fake Band'), [{ title: 'Made Up', artist: 'Fake Band' }, { title: 'Made Up', artist: '' }]);
   assert.deepEqual(L.coverQueries('Made Up', ''), [{ title: 'Made Up', artist: '' }]);
   assert.deepEqual(L.coverQueries('Salt & Sand', 'Fake One, Fake Two'), [{ title: 'Salt & Sand', artist: 'Fake One, Fake Two' }, { title: 'Salt and Sand', artist: 'Fake One' }, { title: 'Salt & Sand', artist: '' }]);
+});
+
+// ─── Get and Got ───────────────────────────────────────────────────────────────
+test('markGot / moveBackToGet: a record is wanted or owned, never both, and its tab does not change', () => {
+  const a = album({ vinyl: true, archived: true });
+  L.markGot(a, 'CD', 5000);
+  assert.deepEqual([a.vinyl, a.got, a.gotFormat, a.gotAt, a.archived, L.albumSection(a)], [false, true, 'CD', 5000, true, 'archive']);
+  L.moveBackToGet(a);
+  assert.deepEqual([a.vinyl, 'got' in a, 'gotFormat' in a, 'gotAt' in a, a.archived], [true, false, false, false, true]);
+  L.markGot(a, 'Cassette'); // unknown format, no date
+  assert.deepEqual([a.gotFormat, a.gotAt], ['Vinyl', null]);
+});
+
+test('gotAlbums: newest first, then ones owned already', () => {
+  const list = [album({ title: 'want', vinyl: true }), album({ title: 'old', got: true, gotAt: null, addedAt: 9 }), album({ title: 'sep', got: true, gotAt: 100 }), album({ title: 'older', got: true, gotAt: null, addedAt: 3 }), album({ title: 'dec', got: true, gotAt: 200 })];
+  assert.deepEqual(L.gotAlbums(list).map(a => a.title), ['dec', 'sep', 'old', 'older']);
+});
+
+test('gotText: format, and the month when known', () => {
+  assert.equal(L.gotText({ gotFormat: 'Vinyl', gotAt: new Date(2026, 11, 22).getTime() }), 'Vinyl · Dec 2026');
+  assert.equal(L.gotText({ gotFormat: 'CD', gotAt: null }), 'CD');
+});
+
+test('detachAlbum: off the Shelf and Archive, no streaming link, still owned', () => {
+  const a = album({ archived: true, spotifyUrl: 'https://open.spotify.com/album/x' });
+  L.markGot(a, 'Vinyl', 1);
+  L.detachAlbum(a);
+  assert.deepEqual([a.archived, a.detached, a.spotifyUrl, a.got, L.albumLocation(a), L.hasLeftShelf(a)], [false, true, null, true, 'Got', true]);
+});
+
+test('a backup keeps Got records, cleans odd values and counts them', () => {
+  const a = L.sanitizeAlbum(album({ got: true, gotFormat: 'CD', gotAt: 7, vinyl: true }));
+  assert.deepEqual([a.got, a.gotFormat, a.gotAt, a.vinyl], [true, 'CD', 7, false]);
+  const b = L.sanitizeAlbum(album({ got: true, gotFormat: '<b>', gotAt: 'soon' }));
+  assert.deepEqual([b.gotFormat, b.gotAt], ['Vinyl', null]);
+  assert.equal('got' in L.sanitizeAlbum(album({ got: 'yes', gotAt: 7 })), false);
+  assert.match(L.describeBackup({ albums: [a, album()], skipped: 0 }), /1 in Got\./);
+  assert.doesNotMatch(L.describeBackup({ albums: [album()], skipped: 0 }), /in Got/);
 });
 
 // ─── app.js start-up ───────────────────────────────────────────────────────────

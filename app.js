@@ -1,11 +1,13 @@
 'use strict';
 
-const APP_VERSION = 'v107'; // bump alongside sw.js CACHE and the ?v= query strings in index.html
+const APP_VERSION = 'v108'; // bump alongside sw.js CACHE and the ?v= query strings in index.html
 
 // ─── State ────────────────────────────────────────────────────────────────────
 let albums = [];
 let pendingContextId = null;
 let currentView = 'shelf';
+let physicalSide = sessionStorage.getItem('lpq-physical') === 'got' ? 'got' : 'get'; // which side of Get Physical is showing
+const onGotSide = () => currentView === 'vinyl' && physicalSide === 'got';
 let fetchedAlbum = null;
 let lookupSeq = 0; // monotonic token — a URL lookup only applies if still current when it resolves
 let redirectToPre = false; // search flow: user chose "Add to Pre-Releases instead" for a not-yet-out pick
@@ -321,18 +323,18 @@ async function findFreeCover(a) {
 
 // Change the picture where it is on screen, without redrawing the lists (which would lose the scroll position).
 function showNewCover(a) {
-  const cells = [...$archiveGrid.children, ...$vinylList.children].filter(el => el.dataset.id === a.id);
+  const cells = [...$archiveGrid.children, ...$vinylList.children, ...$gotGrid.children].filter(el => el.dataset.id === a.id);
   if (cells.some(el => !el.querySelector('img'))) { renderArchive(); renderVinyl(); return; }
   for (const el of cells) el.querySelector('img').src = a.art;
 }
 
 // The same for the words. A row's heading for screen readers changes too.
 function showNewDetails(a) {
-  for (const el of [...$archiveGrid.children, ...$vinylList.children].filter(el => el.dataset.id === a.id)) {
-    const inArchive = el.parentElement === $archiveGrid;
-    el.setAttribute('aria-label', `${a.title} by ${a.artist}${inArchive ? ', archived' : ''}`);
-    const meta = el.querySelector(inArchive ? '.archive-row-meta' : '.vinyl-meta'); // none in the mosaic
-    if (meta) meta.innerHTML = inArchive ? archiveMetaHtml(a) : vinylMetaHtml(a);
+  for (const el of [...$archiveGrid.children, ...$vinylList.children, ...$gotGrid.children].filter(el => el.dataset.id === a.id)) {
+    const inArchive = el.parentElement === $archiveGrid, inGot = el.parentElement === $gotGrid;
+    el.setAttribute('aria-label', `${a.title} by ${a.artist}${inArchive ? ', archived' : inGot ? `, ${gotText(a)}` : ''}`);
+    const meta = el.querySelector(inArchive ? '.archive-row-meta' : inGot ? '.got-meta' : '.vinyl-meta'); // none in the mosaic
+    if (meta) meta.innerHTML = inArchive ? archiveMetaHtml(a) : inGot ? gotMetaHtml(a) : vinylMetaHtml(a);
   }
   if (pendingContextId === a.id) { $ctxTitle.textContent = a.title; $ctxArtist.textContent = buildCtxSub(a); }
 }
@@ -561,6 +563,11 @@ const $empty         = document.getElementById('emptyState');
 const $vinylList     = document.getElementById('vinylList');
 const $vinylEmpty    = document.getElementById('vinylEmpty');
 const $vinylEmptySub = document.getElementById('vinylEmptySub');
+const $gotGrid       = document.getElementById('gotGrid');
+const $gotEmpty      = document.getElementById('gotEmpty');
+const $gotHint       = document.getElementById('gotHint');
+const $sideGet       = document.getElementById('sideGet');
+const $sideGot       = document.getElementById('sideGot');
 const $archiveGrid   = document.getElementById('archiveGrid');
 const $archiveEmpty  = document.getElementById('archiveEmpty');
 const $modal         = document.getElementById('modal');
@@ -623,6 +630,11 @@ const $editDate      = document.getElementById('editDate');
 const $editFind      = document.getElementById('editFind');
 const $editStatus    = document.getElementById('editStatus');
 const $ctxShelfAge   = document.getElementById('contextShelfAge');
+const $ctxGot        = document.getElementById('ctxGot');
+const $ctxGotFormat  = document.getElementById('ctxGotFormat');
+const $ctxGotFormatLbl = document.getElementById('ctxGotFormatLabel');
+const $ctxGotBack    = document.getElementById('ctxGotBack');
+const $ctxGotRemove  = document.getElementById('ctxGotRemove');
 const $ctxVinyl      = document.getElementById('ctxVinyl');
 const $ctxVinylLbl   = document.getElementById('ctxVinylLabel');
 const $ctxMoveToShelf = document.getElementById('ctxMoveToShelf');
@@ -838,7 +850,7 @@ async function processPendingShare() {
 
 // ─── Toast ────────────────────────────────────────────────────────────────────
 let toastTimer = null;
-function showToast(msg) {
+function showToast(msg, undo) {
   let $t = document.getElementById('toast');
   if (!$t) {
     $t = document.createElement('div');
@@ -847,9 +859,18 @@ function showToast(msg) {
     document.body.appendChild($t);
   }
   $t.textContent = msg;
+  $t.classList.toggle('toast--action', !!undo);
+  if (undo) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'toast-undo';
+    b.textContent = 'Undo';
+    b.addEventListener('click', () => { $t.classList.add('toast--hidden'); undo(); }, { once: true });
+    $t.appendChild(b);
+  }
   clearTimeout(toastTimer);
   $t.classList.remove('toast--hidden');
-  toastTimer = setTimeout(() => $t.classList.add('toast--hidden'), 3000);
+  toastTimer = setTimeout(() => $t.classList.add('toast--hidden'), undo ? 6000 : 3000);
 }
 
 // ─── Storage ──────────────────────────────────────────────────────────────────
@@ -914,10 +935,79 @@ function archiveMetaHtml(a) {
     `<div class="archive-row-artist">${esc(a.artist)}</div>`;
 }
 
+function gotMetaHtml(a) {
+  return `<div class="got-title">${esc(a.title)}</div>` +
+    `<div class="got-artist">${esc(a.artist)}</div>` +
+    `<div class="got-when">${esc(gotText(a))}</div>`;
+}
+
+// The record peeking out of its sleeve: black for vinyl, silver for a CD.
+function discSvg(format) {
+  const inner = format === 'CD'
+    ? '<circle cx="50" cy="50" r="50" fill="#c9ccd3"/><circle cx="50" cy="50" r="43" fill="none" stroke="#e9ebf0" stroke-width="5"/><circle cx="50" cy="50" r="18" fill="#a9adb6"/>'
+    : '<circle cx="50" cy="50" r="50" fill="#1b1b1d"/>' + [48, 45, 42, 39, 36, 33].map(r => `<circle cx="50" cy="50" r="${r}" fill="none" stroke="#3a3a3e" stroke-width=".8"/>`).join('') + '<circle cx="50" cy="50" r="17" fill="#f2a93b"/>';
+  return `<svg class="got-disc" viewBox="0 0 100 100" aria-hidden="true">${inner}</svg>`;
+}
+
+// The Got side, and which side is showing.
+function renderGot(getCount) {
+  const got = gotAlbums(albums);
+  const showGot = physicalSide === 'got';
+  $sideGet.setAttribute('aria-pressed', String(!showGot));
+  $sideGot.setAttribute('aria-pressed', String(showGot));
+  $sideGet.querySelector('.side-count').textContent = getCount || '';
+  $sideGot.querySelector('.side-count').textContent = got.length || '';
+  document.getElementById('getSide').hidden = showGot;
+  document.getElementById('gotSide').hidden = !showGot;
+  $gotEmpty.style.display = got.length ? 'none' : 'flex';
+  $gotHint.hidden = !got.length; // the empty message says the same thing
+
+  $gotGrid.replaceChildren();
+  for (const a of got) {
+    const card = document.createElement('div');
+    card.className = 'got-card';
+    card.dataset.id = a.id;
+    card.setAttribute('role', 'listitem');
+    card.setAttribute('aria-label', `${a.title} by ${a.artist}, ${gotText(a)}`);
+    const sleeve = document.createElement('div');
+    sleeve.className = 'got-sleeve';
+    sleeve.innerHTML = discSvg(a.gotFormat);
+    if (a.art) {
+      const img = document.createElement('img');
+      img.className = 'got-cover';
+      img.src = a.art;
+      img.alt = '';
+      img.loading = 'lazy';
+      img.width  = 640;
+      img.height = 640;
+      img.decoding = 'async';
+      sleeve.prepend(img);
+    } else {
+      const noArt = document.createElement('div');
+      noArt.className = 'got-cover got-cover--empty';
+      noArt.textContent = '♪';
+      sleeve.prepend(noArt);
+    }
+    const meta = document.createElement('div');
+    meta.className = 'got-meta';
+    meta.innerHTML = gotMetaHtml(a);
+    card.append(sleeve, meta);
+    $gotGrid.appendChild(card);
+  }
+}
+
+function setPhysicalSide(side) {
+  physicalSide = side;
+  sessionStorage.setItem('lpq-physical', side);
+  renderVinyl();
+  window.scrollTo(0, 0);
+}
+
 function renderVinyl() {
   const vinyl = albums.filter(a => a.vinyl);
   $vinylList.innerHTML = '';
   $vinylEmpty.style.display = vinyl.length ? 'none' : 'flex';
+  renderGot(vinyl.length);
 
   for (const a of vinyl) {
     const row = document.createElement('div');
@@ -1095,27 +1185,52 @@ function restoreAlbum(id) {
 }
 
 function deleteAlbum(id) {
-  albums = albums.filter(a => a.id !== id);
+  const a = albums.find(a => a.id === id);
+  if (a?.got) detachAlbum(a); // you still own the record, so it stays in Got
+  else albums = albums.filter(a => a.id !== id);
   save();
   checkPreReleases(); // shelf slot just freed up — promote a waiting release, if any
   render();
 }
 
-// Delete from archive — if the album is in the vinyl wishlist, keep it there
+// Delete from archive — if the album is in Get or Got, keep it there
 // as a detached entry rather than removing it entirely.
 function deleteFromArchive(id) {
   const a = albums.find(a => a.id === id);
   if (!a) return;
-  if (a.vinyl) {
-    a.archived = false;
-    a.detached = true; // vinyl-only: hidden from shelf/archive, visible in vinyl
-    a.spotifyUrl = null; // no streaming link persists once it's vinyl-only
-    delete a.ghostUntil;
+  if (a.vinyl || a.got) {
+    detachAlbum(a);
   } else {
     albums = albums.filter(x => x.id !== id);
   }
   save();
   render();
+}
+
+// Put an album back exactly as it was before a Get/Got change (it may have been deleted).
+function undoTo(before, index) {
+  const now = albums.findIndex(x => x.id === before.id);
+  if (now >= 0) {
+    clearGot(albums[now]);
+    const { vinyl, got, gotFormat, gotAt } = before;
+    Object.assign(albums[now], got ? { vinyl, got, gotFormat, gotAt } : { vinyl });
+  } else {
+    albums.splice(Math.min(index, albums.length), 0, before);
+  }
+  save();
+  renderVinyl();
+}
+
+// Change an album's place in Get/Got and offer to undo it.
+function changePhysical(id, change, message) {
+  const index = albums.findIndex(x => x.id === id);
+  if (index < 0) return;
+  const a = albums[index], before = { ...a };
+  change(a);
+  if (!a.vinyl && !a.got && a.detached) albums.splice(index, 1); // it was only here
+  save();
+  renderVinyl();
+  showToast(message, () => undoTo(before, index));
 }
 
 // ─── View switching ───────────────────────────────────────────────────────────
@@ -1186,7 +1301,7 @@ function openContextMenu(id) {
   }
   $ctxTitle.textContent = a.title;
   $ctxArtist.textContent = buildCtxSub(a);
-  const age = currentView === 'shelf' ? shelfAgeText(a) : '';
+  const age = currentView === 'shelf' ? shelfAgeText(a) : onGotSide() ? gotText(a) : '';
   $ctxShelfAge.textContent = age;
   $ctxShelfAge.hidden = !age;
   // "Remove from..." names the Get Physical section/wishlist. "Buy on..."
@@ -1194,23 +1309,30 @@ function openContextMenu(id) {
   // "Buy on Vinyl" or "Buy on CD" — rather than being hardcoded to Vinyl.
   const preferredFormat = settings.preferredFormat || SETTINGS_DEFAULTS.preferredFormat;
   $ctxVinylLbl.textContent = a.vinyl ? 'Remove from Get Physical' : `Buy on ${preferredFormat}`;
-  $ctxVinyl.classList.toggle('context-btn--active', !!a.vinyl);
+  $ctxVinyl.classList.toggle('context-btn--active', !!a.vinyl && currentView !== 'vinyl'); // on Get itself, "Got it" is the highlighted row
   $ctxMoveToShelf.classList.toggle('visible', currentView === 'prerelease');
   $ctxRemoveLbl.textContent = a.preRelease ? 'Remove' : 'Remove from Shelf';
 
   // Each view exposes its own set of actions in the long-press menu.
   const inArchive = currentView === 'archive';
   const inVinyl   = currentView === 'vinyl';
+  const inGot     = onGotSide();
+  const inGet     = inVinyl && !inGot;
+  $ctxGot.classList.toggle('context-btn--hidden', !inGet);
+  $ctxGotFormat.classList.toggle('context-btn--hidden', !inGot);
+  $ctxGotFormatLbl.textContent = a.gotFormat === 'CD' ? 'Change to vinyl' : 'Change to CD';
+  $ctxGotBack.classList.toggle('context-btn--hidden', !inGot);
+  $ctxGotRemove.classList.toggle('context-btn--hidden', !inGot);
   $ctxSpotify.classList.toggle('context-btn--hidden', !a.spotifyUrl || inArchive || inVinyl); // Play on Spotify: Shelf and Pre-Releases only (Archive and Get Physical carry no listening links, by design)
   $ctxEdit.classList.toggle('context-btn--hidden', currentView !== 'prerelease'); // Edit details: Pre-Releases only
-  $ctxBuy.classList.toggle('context-btn--hidden', !inVinyl);                // Buy: vinyl only
-  $ctxVinted.classList.toggle('context-btn--hidden', !inVinyl);             // Vinted: vinyl only
-  $ctxVinyl.classList.toggle('context-btn--hidden', false);                // now shown everywhere, incl. Archive
+  $ctxBuy.classList.toggle('context-btn--hidden', !inGet);                  // Buy and Vinted: Get only
+  $ctxVinted.classList.toggle('context-btn--hidden', !inGet);
+  $ctxVinyl.classList.toggle('context-btn--hidden', !!a.got);              // everywhere, incl. Archive, unless you already have it
   $ctxArchive.classList.toggle('context-btn--hidden', inArchive || inVinyl);
   $ctxRemove.classList.toggle('context-btn--hidden', inArchive || inVinyl);
   // Restore to Shelf: Archive always; Get Physical only for an archived album that still has a Spotify link
   // (that is the only way to listen to it, so the row says so and carries the Spotify logo).
-  const restoreFromVinyl = inVinyl && a.archived && !!a.spotifyUrl;
+  const restoreFromVinyl = inGet && a.archived && !!a.spotifyUrl;
   $ctxRestore.classList.toggle('context-btn--hidden', !(inArchive || restoreFromVinyl));
   const restoreSpotify = !!a.spotifyUrl && (inArchive || restoreFromVinyl);
   $ctxRestoreLbl.textContent = restoreSpotify ? 'Restore to Shelf to listen on' : 'Restore to Shelf'  // the Spotify logo that follows reads as the last word;
@@ -1222,11 +1344,15 @@ function openContextMenu(id) {
   // around, since $ctxVinyl/$ctxWiki etc. are reused across every view.
   const ORDER_BY_VIEW = {
     shelf:      { wiki: 0, vinyl: 1, archive: 2, remove: 3 },
-    vinyl:      { wiki: 0, buy: 1, vinted: 2, restore: 3, vinyl: 4 },
+    vinyl:      { got: 0, wiki: 1, buy: 2, vinted: 3, restore: 4, vinyl: 5, gotFormat: 2, gotBack: 3, gotRemove: 4 },
     prerelease: { wiki: 0, edit: 1, vinyl: 2, moveToShelf: 3, archive: 4, remove: 5 },
     archive:    { wiki: 0, restore: 1, vinyl: 2, delete: 3 }, // Restore to Shelf, Buy on Vinyl, Delete
   };
   const ord = ORDER_BY_VIEW[currentView] || ORDER_BY_VIEW.shelf;
+  $ctxGot.style.order         = ord.got         ?? 0;
+  $ctxGotFormat.style.order   = ord.gotFormat   ?? 0;
+  $ctxGotBack.style.order     = ord.gotBack     ?? 0;
+  $ctxGotRemove.style.order   = ord.gotRemove   ?? 0;
   $ctxWiki.style.order        = ord.wiki        ?? 0;
   $ctxSpotify.style.order     = ord.wiki        ?? 0; // sits straight after Wikipedia (later in the markup)
   $ctxEdit.style.order        = ord.edit        ?? 0;
@@ -1656,6 +1782,34 @@ function bindEvents() {
     window.open(shopSearchUrl(a), '_blank');
   });
 
+  // ── Get | Got ────────────────────────────────────────────────────────────
+  $sideGet.addEventListener('click', () => setPhysicalSide('get'));
+  $sideGot.addEventListener('click', () => setPhysicalSide('got'));
+  bindLongPress($gotGrid, '.got-card');
+  $gotGrid.addEventListener('click', e => { // nothing to buy or play here, so a tap opens the menu
+    if (lpFired) { lpFired = false; return; }
+    const card = e.target.closest('.got-card');
+    if (card) openContextMenu(card.dataset.id);
+  });
+
+  const gotAction = (btn, change, message) => btn.addEventListener('click', () => {
+    const id = pendingContextId;
+    if (!id) return;
+    closeContextMenu();
+    changePhysical(id, change, message);
+  });
+  gotAction($ctxGot, a => markGot(a, settings.preferredFormat, Date.now()), 'Moved to Got');
+  gotAction($ctxGotBack, moveBackToGet, 'Moved back to Get');
+  gotAction($ctxGotRemove, clearGot, 'Removed from Got');
+  $ctxGotFormat.addEventListener('click', () => {
+    const a = albums.find(x => x.id === pendingContextId);
+    closeContextMenu();
+    if (!a?.got) return;
+    a.gotFormat = a.gotFormat === 'CD' ? 'Vinyl' : 'CD';
+    save();
+    renderVinyl();
+  });
+
   // ── Context menu actions ──────────────────────────────────────────────────
   $ctxMoveToShelf.addEventListener('click', () => {
     const id = pendingContextId;
@@ -1759,8 +1913,9 @@ function bindEvents() {
         archiveAlbum(id);
         showToast('Moved to archive');
       } else {
+        const owned = albums.find(a => a.id === id)?.got;
         deleteAlbum(id);
-        showToast('Removed from shelf');
+        showToast(owned ? 'Removed from shelf, still in Got' : 'Removed from shelf');
       }
     }, 180);
   });
@@ -1777,7 +1932,11 @@ function bindEvents() {
     const id = pendingContextId;
     if (!id) return;
     closeContextMenu();
-    setTimeout(() => { deleteFromArchive(id); showToast('Deleted'); }, 180);
+    setTimeout(() => {
+      const owned = albums.find(a => a.id === id)?.got;
+      deleteFromArchive(id);
+      showToast(owned ? 'Removed from Archive, still in Got' : 'Deleted');
+    }, 180);
   });
 
   // ── Overlay closes whatever is open ──────────────────────────────────────
@@ -2035,7 +2194,7 @@ function setAddButtonLabel() {
     (fetchedAlbum && isPreReleaseResult(fetchedAlbum)) ||
     currentView === 'prerelease' || redirectToPre
   );
-  $submitBtn.textContent = isVinyl ? 'Add to Get Physical' : isPre ? 'Add to Pre-Releases' : 'Add to Shelf';
+  $submitBtn.textContent = isVinyl ? (onGotSide() ? 'Add to Got' : 'Add to Get') : isPre ? 'Add to Pre-Releases' : 'Add to Shelf';
 }
 
 function resetSearchUI() {
@@ -2146,7 +2305,7 @@ function renderSearchResults(results, q) {
     radio.name = 'searchResult';
     radio.value = String(i);
     radio.className = 'search-row__radio visually-hidden';
-    radio.disabled = !!existing;
+    radio.disabled = !!existing && !(onGotSide() && !existing.got); // on Got you can pick one that's on your Shelf, Archive or Get
     radio.setAttribute('aria-label', [r.title, r.artist, r.year, existing && `already in ${albumLocation(existing)}`].filter(Boolean).join(', ')); // without the link's words
 
     const body = document.createElement('div');
@@ -2181,7 +2340,7 @@ function renderSearchResults(results, q) {
     // Spotify's terms ask for a link back to each album shown. Tapping it opens Spotify
     // and doesn't select the row. Albums already in the Archive or Get Physical get none, as
     // those are only for listening to once they're back on the Shelf.
-    const leftShelf = !!existing && ['Archive', 'Get Physical'].includes(albumLocation(existing));
+    const leftShelf = !!existing && ['Archive', 'Get Physical', 'Got'].includes(albumLocation(existing));
     if (SPOTIFY_URL_OK.test(r.spotifyUrl) && !leftShelf) {
       const link = document.createElement('a');
       link.className = 'search-row__link';
@@ -2198,7 +2357,7 @@ function renderSearchResults(results, q) {
 
     body.append(art, meta);
     if (existing) {
-      const where = albumLocation(existing);
+      const where = onGotSide() && existing.got ? 'Got' : albumLocation(existing);
       const added = document.createElement('div');
       added.className = 'search-row__added';
       added.innerHTML =
@@ -2268,7 +2427,7 @@ function refreshSearchSelectionUI() {
   if (!fetchedAlbum) { $preOffer.hidden = true; return; }
   const notOut = isPreReleaseResult(fetchedAlbum);
   const when = fetchedAlbum.releaseDate ? ` — it releases on ${formatReleaseDate(fetchedAlbum.releaseDate)}` : '';
-  if (!notOut || currentView === 'prerelease') { $preOffer.hidden = true; return; }
+  if (!notOut || currentView === 'prerelease' || onGotSide()) { $preOffer.hidden = true; return; }
   $preOffer.hidden = false;
   if (currentView === 'vinyl') {
     $preOfferText.textContent = `This one isn't out yet${when}.`;
@@ -2426,10 +2585,7 @@ function resetForm() {
   // the whole time you were typing a URL, only correcting itself once a
   // lookup succeeded and the currentView-aware logic in onSubmit's preview
   // path took over.
-  $submitBtn.textContent =
-    currentView === 'vinyl'      ? 'Add to Get Physical' :
-    currentView === 'prerelease' ? 'Add to Pre-Releases'  :
-                                    'Add to Shelf';
+  setAddButtonLabel();
 }
 
 // ─── Submit ───────────────────────────────────────────────────────────────────
@@ -2440,6 +2596,18 @@ function onSubmit(e) {
   const isVinyl = currentView === 'vinyl' && !redirectToPre;
   // Mirror the same logic as the URL lookup — opening from Pre-Releases tab forces pre-release.
   const isPre = !isVinyl && (isPreReleaseResult(fetchedAlbum) || currentView === 'prerelease' || redirectToPre);
+
+  // Adding to Got something LPQ already has: mark that one, don't make a second copy.
+  const toGot = isVinyl && onGotSide();
+  if (toGot) {
+    const existing = findExistingIn(albums, { ...fetchedAlbum, id: extractAlbumId(fetchedAlbum.spotifyUrl || '') || '-' });
+    if (existing) {
+      if (existing.got) showToast(`${existing.title} is already in Got`);
+      else changePhysical(existing.id, a => markGot(a, settings.preferredFormat, a.vinyl ? Date.now() : null), `Added ${existing.title} to Got`);
+      closeModal();
+      return;
+    }
+  }
 
   // Shelf-full guard only applies to albums going onto the shelf.
   if (!isPre && !isVinyl && albums.filter(a => !a.archived && !a.preRelease && !a.detached).length >= settings.shelfSize) {
@@ -2473,6 +2641,7 @@ function onSubmit(e) {
     preRelease:  isPre,
   };
   if (!isPre && !isVinyl) album.shelfSince = album.addedAt;
+  if (toGot) markGot(album, settings.preferredFormat, null); // owned already, so no date
 
   albums.unshift(album);
   save();

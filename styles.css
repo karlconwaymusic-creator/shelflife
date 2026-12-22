@@ -134,6 +134,10 @@ main { padding: 0; }
   transform: translateX(-50%) translateY(8px);
 }
 
+/* With an Undo button it has to take taps, and the words may wrap */
+.toast--action { display: flex; align-items: center; gap: 14px; pointer-events: auto; padding: 4px 6px 4px 18px; max-width: calc(100vw - 24px); width: max-content; white-space: normal; }
+.toast--action.toast--hidden { pointer-events: none; }
+.toast-undo { flex: 0 0 auto; background: none; border: none; color: var(--accent); font: inherit; font-weight: 700; padding: 10px 12px; cursor: pointer; }
 
 /* ─── Shelf grid ──────────────────────────────────────────────────────────── */
 .shelf-grid {
@@ -302,6 +306,42 @@ main { padding: 0; }
   margin-top: 6px;
 }
 
+
+/* ─── Get | Got ───────────────────────────────────────────────────────────── */
+.side-switch { margin-bottom: 18px; }
+.side-switch .segmented-btn { padding: 11px 0; font-size: 0.95rem; }
+.side-count { margin-left: 2px; font-weight: 500; opacity: 0.55; }
+.segmented-btn[aria-pressed="true"] .side-count { color: var(--accent); opacity: 1; }
+.context-btn.context-btn--got { color: var(--accent); font-weight: 600; }
+
+.got-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 14px; }
+@media (min-width: 480px) { .got-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (min-width: 680px) { .got-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+.got-card {
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  transition: transform 0.12s ease, opacity 0.12s ease;
+}
+.got-card.album-card--pressing { transform: scale(0.96); opacity: 0.8; }
+.got-sleeve { position: relative; padding-right: 13%; pointer-events: none; }
+.got-cover {
+  position: relative; z-index: 1;
+  display: block; width: 100%; height: auto; aspect-ratio: 1 / 1;
+  object-fit: cover; border-radius: 4px;
+  background: var(--surface2);
+  box-shadow: 2px 0 6px rgba(0,0,0,0.55);
+}
+.got-cover--empty { display: flex; align-items: center; justify-content: center; font-size: 2.4rem; color: var(--text3); }
+.got-disc { position: absolute; right: 0; top: 5%; height: 90%; aspect-ratio: 1 / 1; }
+.got-meta { margin-top: 9px; padding-right: 6px; }
+.got-title  { font-size: 0.92rem; font-weight: 700; line-height: 1.25; overflow-wrap: anywhere; }
+.got-artist { font-size: 0.8rem; color: var(--text2); margin-top: 2px; overflow-wrap: anywhere; }
+.got-when   { font-size: 0.74rem; color: #8a8a8f; margin-top: 3px; }
+.got-hint   { text-align: center; color: var(--text2); font-size: 0.82rem; margin: 26px 0 8px; }
 
 /* ─── Bottom nav ──────────────────────────────────────────────────────────── */
 .tab-nav {
