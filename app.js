@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = 'v109'; // bump alongside sw.js CACHE and the ?v= query strings in index.html
+const APP_VERSION = 'v110'; // bump alongside sw.js CACHE and the ?v= query strings in index.html
 
 // ─── State ────────────────────────────────────────────────────────────────────
 let albums = [];
@@ -23,6 +23,11 @@ let searchShown  = [];           // results currently rendered, index-aligned wi
 
 // Backup import in progress: parsed + sanitised file awaiting Replace / Add (rules live in logic.js).
 let pendingImport = null;                   // parsed + sanitised file awaiting Replace / Add
+
+// Photos of owned records (see "Photos of your own copies" below).
+let photoDb = null;
+const photoUrls = new Map();                // photo id -> address the page can show
+let photoForId = null;                      // album waiting for a picture from the camera or gallery
 
 // ─── Settings ─────────────────────────────────────────────────────────────────
 let settings = { ...SETTINGS_DEFAULTS };
@@ -325,7 +330,7 @@ async function findFreeCover(a) {
 function showNewCover(a) {
   const cells = [...$archiveGrid.children, ...$vinylList.children, ...$gotGrid.children].filter(el => el.dataset.id === a.id);
   if (cells.some(el => !el.querySelector('img'))) { renderArchive(); renderVinyl(); return; }
-  for (const el of cells) el.querySelector('img').src = a.art;
+  for (const el of cells) el.querySelector('img').src = el.parentElement === $gotGrid ? gotCover(a) : a.art;
 }
 
 // The same for the words. A row's heading for screen readers changes too.
@@ -633,6 +638,9 @@ const $ctxShelfAge   = document.getElementById('contextShelfAge');
 const $ctxGot        = document.getElementById('ctxGot');
 const $ctxGotFormat  = document.getElementById('ctxGotFormat');
 const $ctxGotFormatLbl = document.getElementById('ctxGotFormatLabel');
+const $ctxPhotoTake  = document.getElementById('ctxPhotoTake');
+const $ctxPhotoPick  = document.getElementById('ctxPhotoPick');
+const $ctxPhotoClear = document.getElementById('ctxPhotoClear');
 const $ctxGotBack    = document.getElementById('ctxGotBack');
 const $ctxGotRemove  = document.getElementById('ctxGotRemove');
 const $ctxVinyl      = document.getElementById('ctxVinyl');
@@ -694,6 +702,7 @@ const $ctxRemoveLbl  = document.getElementById('ctxRemoveLabel');
 
   // Ask the browser to protect this storage from being cleared when space is tight.
   navigator.storage?.persist?.().catch(() => {});
+  loadPhotos();
 
   // Handle an album shared in from Spotify via the Android share sheet
   const openedViaShare = ['url', 'text', 'title'].some(k => new URLSearchParams(window.location.search).has(k));
@@ -949,6 +958,117 @@ function discSvg(format) {
   return `<svg class="got-disc" viewBox="0 0 100 100" aria-hidden="true">${inner}</svg>`;
 }
 
+// ─── Photos of your own copies ────────────────────────────────────────────────
+// Pictures are too big for localStorage, so they live in the browser's database and the
+// album only holds the id. Nothing is uploaded; they leave the phone only in a backup.
+const PHOTO_SIZE = 800; // px, square: sharp on a phone at about 100-150 KB
+
+function openPhotoDb() {
+  photoDb ||= new Promise((resolve, reject) => {
+    const r = indexedDB.open('lpq-photos', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('photos', { keyPath: 'id' });
+    r.onsuccess = () => { r.result.onclose = () => { photoDb = null; }; resolve(r.result); };
+    r.onerror = () => reject(r.error);
+  }).catch(err => { photoDb = null; throw err; });
+  return photoDb;
+}
+
+async function withPhotos(mode, work) {
+  const db = await openPhotoDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('photos', mode);
+    const req = work(tx.objectStore('photos'));
+    tx.oncomplete = () => resolve(req?.result);
+    tx.onerror = tx.onabort = () => reject(tx.error || new Error('Photo storage failed'));
+  });
+}
+
+// `records`: [{ id, blob, at }]. All are kept or none are.
+async function savePhotos(records) {
+  await withPhotos('readwrite', store => { for (const r of records) store.put(r); });
+  for (const r of records) if (!photoUrls.has(r.id)) photoUrls.set(r.id, URL.createObjectURL(r.blob));
+}
+
+async function loadPhotos() {
+  try {
+    const records = await withPhotos('readonly', store => store.getAll());
+    if (!records.length) return;
+    let before = null;
+    try { before = JSON.parse(localStorage.getItem('lpq-before-import') || 'null')?.albums; } catch {}
+    const stale = stalePhotoIds(records, albums, Array.isArray(before) ? before : []);
+    for (const r of records) if (!stale.includes(r.id)) photoUrls.set(r.id, URL.createObjectURL(r.blob));
+    renderVinyl();
+    if (stale.length) await withPhotos('readwrite', store => { for (const id of stale) store.delete(id); });
+  } catch (err) { console.warn('[LPQ] Photos unavailable', err); } // normal covers show instead
+}
+
+// Your photo if there is one, otherwise the normal cover.
+function gotCover(a) { return photoUrls.get(a.photo) || a.art; }
+
+// The middle square, shrunk. Redrawing it also drops hidden details such as where it was taken.
+async function shrinkPhoto(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const { x, y, size } = centreSquare(img.naturalWidth, img.naturalHeight);
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = Math.min(PHOTO_SIZE, Math.round(size));
+    const g = canvas.getContext('2d');
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(img, x, y, size, size, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise(done => canvas.toBlob(done, 'image/jpeg', 0.82));
+    if (!blob) throw new Error('Could not shrink the photo');
+    return blob;
+  } finally { URL.revokeObjectURL(url); }
+}
+
+async function usePhoto(id, file) {
+  if (!id || !file) return;
+  let blob;
+  try { blob = await shrinkPhoto(file); }
+  catch { showToast('Couldn\'t read that photo — try another'); return; }
+  const photo = 'ph-' + uid();
+  try { await savePhotos([{ id: photo, blob, at: Date.now() }]); }
+  catch { showToast('Couldn\'t save the photo — is your phone full?'); return; }
+  if (!albums.find(a => a.id === id)?.got) return; // left Got in the meantime
+  changePhysical(id, a => { a.photo = photo; }, 'Photo added');
+}
+
+function blobToText(blob) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(blob);
+  });
+}
+
+function textToBlob(text) {
+  const bytes = atob(text.slice(PHOTO_PREFIX.length));
+  return new Blob([Uint8Array.from(bytes, c => c.charCodeAt(0))], { type: 'image/jpeg' });
+}
+
+// { id: picture as text } for every photo in use.
+async function photosForBackup() {
+  const used = usedPhotoIds(albums);
+  const out = {};
+  if (!used.size) return out;
+  for (const r of await withPhotos('readonly', store => store.getAll())) {
+    if (used.has(r.id)) out[r.id] = await blobToText(r.blob);
+  }
+  return out;
+}
+
+async function restorePhotos(photos) {
+  const used = usedPhotoIds(albums);
+  const records = Object.entries(photos).filter(([id]) => used.has(id)).map(([id, text]) => ({ id, blob: textToBlob(text), at: Date.now() }));
+  if (!records.length) return;
+  await savePhotos(records);
+  renderVinyl();
+}
+
 // The Got side, and which side is showing.
 function renderGot(getCount) {
   const got = gotAlbums(albums);
@@ -972,15 +1092,17 @@ function renderGot(getCount) {
     const sleeve = document.createElement('div');
     sleeve.className = 'got-sleeve';
     sleeve.innerHTML = discSvg(a.gotFormat);
-    if (a.art) {
+    const cover = gotCover(a);
+    if (cover) {
       const img = document.createElement('img');
       img.className = 'got-cover';
-      img.src = a.art;
+      const own = photoUrls.has(a.photo); // already on the phone, so show it at once without a blank flash
+      img.loading  = own ? 'eager' : 'lazy';
+      img.decoding = own ? 'sync' : 'async';
+      img.src = cover;
       img.alt = '';
-      img.loading = 'lazy';
       img.width  = 640;
       img.height = 640;
-      img.decoding = 'async';
       sleeve.prepend(img);
     } else {
       const noArt = document.createElement('div');
@@ -1215,8 +1337,8 @@ function undoTo(before, index) {
   const now = albums.findIndex(x => x.id === before.id);
   if (now >= 0) {
     clearGot(albums[now]);
-    const { vinyl, got, gotFormat, gotAt } = before;
-    Object.assign(albums[now], got ? { vinyl, got, gotFormat, gotAt } : { vinyl });
+    const { vinyl, got, gotFormat, gotAt, photo } = before;
+    Object.assign(albums[now], got ? { vinyl, got, gotFormat, gotAt } : { vinyl }, photo ? { photo } : {});
   } else {
     albums.splice(Math.min(index, albums.length), 0, before);
   }
@@ -1294,8 +1416,9 @@ function openContextMenu(id) {
   if (!a) return;
   pendingContextId = id;
 
-  if (a.art) {
-    $ctxArtImg.src    = a.art;
+  const cover = onGotSide() ? gotCover(a) : a.art;
+  if (cover) {
+    $ctxArtImg.src    = cover;
     $ctxArtImg.hidden = false;
     $ctxNoArt.hidden  = true;
   } else {
@@ -1324,6 +1447,9 @@ function openContextMenu(id) {
   $ctxGot.classList.toggle('context-btn--hidden', !inGet);
   $ctxGotFormat.classList.toggle('context-btn--hidden', !inGot);
   $ctxGotFormatLbl.textContent = a.gotFormat === 'CD' ? 'Change to vinyl' : 'Change to CD';
+  $ctxPhotoTake.classList.toggle('context-btn--hidden', !inGot);
+  $ctxPhotoPick.classList.toggle('context-btn--hidden', !inGot);
+  $ctxPhotoClear.classList.toggle('context-btn--hidden', !inGot || !photoUrls.has(a.photo));
   $ctxGotBack.classList.toggle('context-btn--hidden', !inGot);
   $ctxGotRemove.classList.toggle('context-btn--hidden', !inGot);
   $ctxSpotify.classList.toggle('context-btn--hidden', !a.spotifyUrl || inArchive || inVinyl); // Play on Spotify: Shelf and Pre-Releases only (Archive and Get Physical carry no listening links, by design)
@@ -1347,13 +1473,16 @@ function openContextMenu(id) {
   // around, since $ctxVinyl/$ctxWiki etc. are reused across every view.
   const ORDER_BY_VIEW = {
     shelf:      { wiki: 0, vinyl: 1, archive: 2, remove: 3 },
-    vinyl:      { got: 0, wiki: 1, buy: 2, vinted: 3, restore: 4, vinyl: 5, gotFormat: 2, gotBack: 3, gotRemove: 4 },
+    vinyl:      { got: 0, wiki: 1, buy: 2, vinted: 3, restore: 4, vinyl: 5, photoTake: 2, photoPick: 3, photoClear: 4, gotFormat: 5, gotBack: 6, gotRemove: 7 },
     prerelease: { wiki: 0, edit: 1, vinyl: 2, moveToShelf: 3, archive: 4, remove: 5 },
     archive:    { wiki: 0, restore: 1, vinyl: 2, delete: 3 }, // Restore to Shelf, Buy on Vinyl, Delete
   };
   const ord = ORDER_BY_VIEW[currentView] || ORDER_BY_VIEW.shelf;
   $ctxGot.style.order         = ord.got         ?? 0;
   $ctxGotFormat.style.order   = ord.gotFormat   ?? 0;
+  $ctxPhotoTake.style.order   = ord.photoTake   ?? 0;
+  $ctxPhotoPick.style.order   = ord.photoPick   ?? 0;
+  $ctxPhotoClear.style.order  = ord.photoClear  ?? 0;
   $ctxGotBack.style.order     = ord.gotBack     ?? 0;
   $ctxGotRemove.style.order   = ord.gotRemove   ?? 0;
   $ctxWiki.style.order        = ord.wiki        ?? 0;
@@ -1478,10 +1607,12 @@ async function exportBackup() {
     try { localStorage.setItem('lpq-last-export-error', `${new Date().toISOString()} ${reason}`); } catch {}
     return reason;
   };
-  let file;
+  let file, photos = {}, photosMissed = false;
+  try { photos = await photosForBackup(); }
+  catch (err) { recordFailure(err); photosMissed = true; } // still back up the albums
   try {
     const name = `lpq-backup-${localISODate()}.json`;
-    file = new File([JSON.stringify(buildBackup(), null, 1)], name, { type: 'application/json' });
+    file = new File([JSON.stringify({ ...buildBackup(), photos }, null, 1)], name, { type: 'application/json' });
   } catch (err) {
     showToast('Couldn\'t create the backup: ' + recordFailure(err));
     return;
@@ -1505,7 +1636,7 @@ async function exportBackup() {
   }
   localStorage.setItem('lpq-last-backup', String(Date.now()));
   renderBackupStatus();
-  showToast(note);
+  showToast(photosMissed ? 'Backed up, but your photos couldn\'t be included' : note);
 }
 
 function hideImportPanel() {
@@ -1556,6 +1687,7 @@ function applyImport(mode) {
   hideImportPanel();
   renderUndoRow();
   showToast(message);
+  restorePhotos(b.photos).catch(() => showToast('Albums restored, but your photos couldn\'t be saved'));
 }
 
 function undoImport() {
@@ -1804,6 +1936,16 @@ function bindEvents() {
   gotAction($ctxGot, a => markGot(a, settings.preferredFormat, Date.now()), 'Moved to Got');
   gotAction($ctxGotBack, moveBackToGet, 'Moved back to Get');
   gotAction($ctxGotRemove, clearGot, 'Removed from Got');
+  gotAction($ctxPhotoClear, a => { delete a.photo; }, 'Back to the normal cover');
+  for (const [btn, inputId] of [[$ctxPhotoTake, 'photoCamera'], [$ctxPhotoPick, 'photoGallery']]) {
+    const input = document.getElementById(inputId);
+    btn.addEventListener('click', () => {
+      photoForId = pendingContextId;
+      closeContextMenu();
+      input.click();
+    });
+    input.addEventListener('change', () => { const f = input.files[0]; input.value = ''; usePhoto(photoForId, f); });
+  }
   $ctxGotFormat.addEventListener('click', () => {
     const a = albums.find(x => x.id === pendingContextId);
     closeContextMenu();

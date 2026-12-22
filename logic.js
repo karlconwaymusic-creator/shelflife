@@ -16,7 +16,8 @@ const SETTINGS_DEFAULTS = {
 
 // Backup (export / import) limits and the rules for what an import may contain.
 const BACKUP_VERSION    = 1;
-const BACKUP_MAX_BYTES  = 5 * 1024 * 1024;
+const BACKUP_MAX_BYTES  = 100 * 1024 * 1024; // photos of owned records make up nearly all of it
+const PHOTO_MAX_CHARS   = 3 * 1024 * 1024;   // one photo as text; LPQ's own are around 200,000
 const BACKUP_MAX_ALBUMS = 2000;
 const DAY_MS            = 24 * 60 * 60 * 1000;
 const BACKUP_NUDGE_MS        = 30 * DAY_MS; // remind when the last backup is this old...
@@ -174,6 +175,7 @@ function sanitizeAlbum(raw) {
     album.got = true;
     album.gotFormat = GOT_FORMATS.includes(raw.gotFormat) ? raw.gotFormat : GOT_FORMATS[0];
     album.gotAt = Number.isFinite(raw.gotAt) ? raw.gotAt : null;
+    if (typeof raw.photo === 'string' && PHOTO_ID_OK.test(raw.photo)) album.photo = raw.photo;
   }
   return album;
 }
@@ -207,15 +209,16 @@ function parseBackup(text) {
     imported.push(a);
   }
   if (!imported.length && obj.albums.length) throw new Error('None of the albums in that file could be read.');
-  return { albums: imported, settings: sanitizeSettings(obj.settings), skipped, exportedAt: typeof obj.exportedAt === 'string' ? obj.exportedAt : null };
+  return { albums: imported, photos: sanitizePhotos(obj.photos, imported), settings: sanitizeSettings(obj.settings), skipped, exportedAt: typeof obj.exportedAt === 'string' ? obj.exportedAt : null };
 }
 
 function describeBackup(b) {
   const n = { shelf: 0, vinyl: 0, prerelease: 0, archive: 0 };
   for (const a of b.albums) n[albumSection(a)]++;
   const got = b.albums.filter(a => a.got).length; // these are also counted in the tab they're on
+  const photos = Object.keys(b.photos || {}).length;
   const when = b.exportedAt && !isNaN(new Date(b.exportedAt)) ? ` Saved ${formatReleaseDate(localISODate(new Date(b.exportedAt)))}.` : '';
-  return `${b.albums.length} album${b.albums.length === 1 ? '' : 's'}: ${n.shelf} on Shelf, ${n.vinyl} on Get Physical, ${n.prerelease} in Pre-Releases, ${n.archive} in Archive.${got ? ` ${got} in Got.` : ''}${when}` +
+  return `${b.albums.length} album${b.albums.length === 1 ? '' : 's'}: ${n.shelf} on Shelf, ${n.vinyl} on Get Physical, ${n.prerelease} in Pre-Releases, ${n.archive} in Archive.${got ? ` ${got} in Got${photos ? `, ${photos} with your own photo` : ''}.` : ''}${when}` +
     (b.skipped ? ` ${b.skipped} unreadable entr${b.skipped === 1 ? 'y' : 'ies'} will be left out.` : '');
 }
 
@@ -316,7 +319,7 @@ function markGot(a, format, at) {
   Object.assign(a, { vinyl: false, got: true, gotFormat: GOT_FORMATS.includes(format) ? format : GOT_FORMATS[0], gotAt: at ?? null });
 }
 
-function clearGot(a) { delete a.got; delete a.gotFormat; delete a.gotAt; }
+function clearGot(a) { delete a.got; delete a.gotFormat; delete a.gotAt; delete a.photo; }
 
 function moveBackToGet(a) { clearGot(a); a.vinyl = true; }
 
@@ -335,6 +338,43 @@ function detachAlbum(a) {
   Object.assign(a, { archived: false, preRelease: false, detached: true, spotifyUrl: null });
   delete a.ghostUntil;
   delete a.shelfFullSince;
+}
+
+// ─── Photos of owned records ──────────────────────────────────────────────────
+// An album in Got may carry `photo`, the id of a picture kept in the browser's database
+// (app.js). A new picture always gets a new id, so the same id is always the same picture.
+const PHOTO_ID_OK = /^ph-[\w-]{1,80}$/;
+const PHOTO_PREFIX = 'data:image/jpeg;base64,';
+
+function usedPhotoIds(...lists) {
+  return new Set(lists.flat().map(a => a?.photo).filter(Boolean));
+}
+
+// From a backup file: only real JPEG text, and only for albums in that file.
+function sanitizePhotos(raw, albums) {
+  const out = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const id of usedPhotoIds(albums)) {
+    const v = Object.hasOwn(raw, id) ? raw[id] : null;
+    if (typeof v !== 'string' || v.length > PHOTO_MAX_CHARS || !v.startsWith(PHOTO_PREFIX)) continue;
+    const body = v.slice(PHOTO_PREFIX.length);
+    if (body && !/[^A-Za-z0-9+/=]/.test(body)) out[id] = v;
+  }
+  return out;
+}
+
+// Pictures nothing points to any more. Kept for a day so Undo always works, and never
+// cleared when the album list is empty, in case it failed to load.
+function stalePhotoIds(records, albums, snapshotAlbums, now = Date.now()) {
+  if (!albums.length) return [];
+  const used = usedPhotoIds(albums, snapshotAlbums || []);
+  return records.filter(r => !used.has(r.id) && now - (r.at || 0) > DAY_MS).map(r => r.id);
+}
+
+// The middle square of a picture.
+function centreSquare(w, h) {
+  const size = Math.min(w, h);
+  return { x: (w - size) / 2, y: (h - size) / 2, size };
 }
 
 // ─── Duplicates and import merging ────────────────────────────────────────────

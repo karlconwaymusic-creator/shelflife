@@ -11,7 +11,7 @@ const NAMES = [
   'uid', 'localISODate', 'isPreRelease', 'formatReleaseDate', 'extractAlbumId', 'toSpotifyUri',
   'normAlbumKey', 'albumLocation', 'albumSection', 'isAlbumOrEp', 'toSearchResult', 'cleanStr',
   'sanitizeAlbum', 'sanitizeSettings', 'parseBackup', 'describeBackup', 
-  'shopSearchUrl', 'shelfStart', 'shelfAgeText', 'vintedSearchUrl', 'vintedIntentUrl', 'applyPreReleaseRules', 'tracksSuggestUnreleased', 'trustedReleaseDate', 'isPreReleaseResult', 'usableReleaseDate', 'dateMayBeFuture', 'chooseAlbumDetails', 'fillMissingDetails', 'applyDetailsEdit', 'findExistingIn', 'mergeAlbums', 'stripEdition', 'coverQueries', 'chooseCoverMatch', 'isFreeCover', 'freeCoverUrl', 'hasLeftShelf', 'coversDue', 'coverProgress', 'freeCoverId', 'textsDue', 'applyFreeText', 'markGot', 'clearGot', 'moveBackToGet', 'gotAlbums', 'gotText', 'detachAlbum',
+  'shopSearchUrl', 'shelfStart', 'shelfAgeText', 'vintedSearchUrl', 'vintedIntentUrl', 'applyPreReleaseRules', 'tracksSuggestUnreleased', 'trustedReleaseDate', 'isPreReleaseResult', 'usableReleaseDate', 'dateMayBeFuture', 'chooseAlbumDetails', 'fillMissingDetails', 'applyDetailsEdit', 'findExistingIn', 'mergeAlbums', 'stripEdition', 'coverQueries', 'chooseCoverMatch', 'isFreeCover', 'freeCoverUrl', 'hasLeftShelf', 'coversDue', 'coverProgress', 'freeCoverId', 'textsDue', 'applyFreeText', 'markGot', 'clearGot', 'moveBackToGet', 'gotAlbums', 'gotText', 'detachAlbum', 'usedPhotoIds', 'sanitizePhotos', 'stalePhotoIds', 'centreSquare',
 ];
 const src = fs.readFileSync(new URL('../logic.js', import.meta.url), 'utf8');
 // Run in this process's own context so objects it creates compare cleanly in assertions.
@@ -721,6 +721,52 @@ test('a backup keeps Got records, cleans odd values and counts them', () => {
   assert.equal('got' in L.sanitizeAlbum(album({ got: 'yes', gotAt: 7 })), false);
   assert.match(L.describeBackup({ albums: [a, album()], skipped: 0 }), /1 in Got\./);
   assert.doesNotMatch(L.describeBackup({ albums: [album()], skipped: 0 }), /in Got/);
+});
+
+// ─── Photos of owned records ──────────────────────────────────────────────────
+const JPEG = 'data:image/jpeg;base64,/9j/4AAQ==';
+const owned = (photo, extra) => album({ got: true, gotFormat: 'Vinyl', gotAt: 1, photo, ...extra });
+
+test('photo id: kept on owned records only, odd values dropped, cleared when it leaves Got', () => {
+  assert.equal(L.sanitizeAlbum(owned('ph-a1')).photo, 'ph-a1');
+  for (const bad of ['javascript:x', '../ph-a', 'ph-<b>', 7, '']) assert.equal('photo' in L.sanitizeAlbum(owned(bad)), false, String(bad));
+  assert.equal('photo' in L.sanitizeAlbum(album({ photo: 'ph-a1' })), false);
+  const a = owned('ph-a1');
+  L.detachAlbum(a);
+  assert.equal(a.photo, 'ph-a1'); // off the Shelf or Archive, still owned
+  L.moveBackToGet(a);
+  assert.equal('photo' in a, false);
+});
+
+test('backup photos: only JPEG text, only for albums in the file', () => {
+  const list = [owned('ph-1'), owned('ph-2'), owned('ph-3'), owned('ph-4'), album()];
+  const raw = { 'ph-1': JPEG, 'ph-2': 'data:image/svg+xml;base64,PHN2Zz4=', 'ph-3': JPEG + '"><script>', 'ph-4': 'https://example.com/x.jpg', 'ph-9': JPEG };
+  assert.deepEqual({ ...L.sanitizePhotos(raw, list) }, { 'ph-1': JPEG });
+  for (const none of [undefined, null, 'x', []]) assert.deepEqual({ ...L.sanitizePhotos(none, list) }, {});
+  assert.deepEqual({ ...L.sanitizePhotos({ 'ph-1': 'data:image/jpeg;base64,' + 'A'.repeat(3 * 1024 * 1024) }, list) }, {});
+});
+
+test('a backup with photos round-trips, and one from before photos still opens', () => {
+  const file = extra => JSON.stringify({ app: 'LPQ', backupVersion: 1, albums: [owned('ph-1'), owned()], settings: {}, ...extra });
+  const b = L.parseBackup(file({ photos: { 'ph-1': JPEG } }));
+  assert.deepEqual([b.albums[0].photo, b.photos['ph-1']], ['ph-1', JPEG]);
+  assert.match(L.describeBackup(b), /2 in Got, 1 with your own photo\./);
+  const old = L.parseBackup(file());
+  assert.deepEqual({ ...old.photos }, {});
+  assert.match(L.describeBackup(old), /2 in Got\./);
+});
+
+test('stalePhotoIds: only unused pictures older than a day, and never when there are no albums', () => {
+  const day = 86400000, now = 10 * day;
+  const recs = [{ id: 'ph-used', at: 0 }, { id: 'ph-old', at: 0 }, { id: 'ph-new', at: now - 1000 }, { id: 'ph-undo', at: 0 }];
+  assert.deepEqual([...L.stalePhotoIds(recs, [owned('ph-used')], [owned('ph-undo')], now)], ['ph-old']);
+  assert.deepEqual([...L.stalePhotoIds(recs, [], [], now)], []);
+});
+
+test('centreSquare: the middle of tall, wide and square pictures', () => {
+  assert.deepEqual({ ...L.centreSquare(3000, 4000) }, { x: 0, y: 500, size: 3000 });
+  assert.deepEqual({ ...L.centreSquare(4000, 3000) }, { x: 500, y: 0, size: 3000 });
+  assert.deepEqual({ ...L.centreSquare(10, 10) }, { x: 0, y: 0, size: 10 });
 });
 
 // ─── app.js start-up ───────────────────────────────────────────────────────────

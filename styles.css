@@ -123,7 +123,9 @@ main { padding: 0; }
   color: var(--text);
   font-size: 0.85rem;
   padding: 10px 18px;
-  white-space: nowrap;
+  width: max-content;
+  max-width: calc(100vw - 24px); /* longer messages wrap */
+  text-align: center;
   pointer-events: none;
   opacity: 1;
   transition: opacity 0.3s ease, transform 0.3s ease;
@@ -134,8 +136,8 @@ main { padding: 0; }
   transform: translateX(-50%) translateY(8px);
 }
 
-/* With an Undo button it has to take taps, and the words may wrap */
-.toast--action { display: flex; align-items: center; gap: 14px; pointer-events: auto; padding: 4px 6px 4px 18px; max-width: calc(100vw - 24px); width: max-content; white-space: normal; }
+/* With an Undo button it has to take taps */
+.toast--action { display: flex; align-items: center; gap: 14px; pointer-events: auto; padding: 4px 6px 4px 18px; text-align: left; }
 .toast--action.toast--hidden { pointer-events: none; }
 .toast-undo { flex: 0 0 auto; background: none; border: none; color: var(--accent); font: inherit; font-weight: 700; padding: 10px 12px; cursor: pointer; }
 
