@@ -12,7 +12,7 @@
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icon.svg?v=2" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icon.svg?v=2">
-  <link rel="stylesheet" href="styles.css?v=103">
+  <link rel="stylesheet" href="styles.css?v=104">
   <!-- SW bootstrap — inline so it runs from the always-fresh index.html,
        not from potentially-stale cached app.js -->
   <script>
@@ -198,15 +198,19 @@
         </div>
 
         <div class="settings-row settings-row--col">
-          <div class="settings-title">Open-source covers check</div>
-          <button type="button" id="coverTrialRun" class="settings-btn" style="align-self:flex-start">Check open-source covers</button>
-          <pre id="coverTrialOut" class="settings-desc" style="white-space:pre-wrap; word-break:break-word; user-select:text;"></pre>
-          <div class="settings-desc">A trial, shown as counts only. It looks up the albums in your Archive and Get Physical on <a href="https://musicbrainz.org" target="_blank" rel="noopener">MusicBrainz</a> and the <a href="https://coverartarchive.org" target="_blank" rel="noopener">Cover Art Archive</a> to see how often a cover is found. Nothing about your albums changes, and it takes a few minutes. It also runs quietly when you archive an album.</div>
+          <div class="settings-title">Free covers</div>
+          <div class="settings-desc">When an album is only in your Archive or Get Physical, its Spotify artwork is swapped for a cover from the <a href="https://coverartarchive.org" target="_blank" rel="noopener">Cover Art Archive</a>. It works in the background while LPQ is open. Export a backup before you start, as the swap can't be undone without one.</div>
+          <button type="button" id="coverSwapBtn" class="settings-btn" style="align-self:flex-start">Start swapping covers</button>
+          <div id="coverSwapStatus" class="settings-desc" role="status"></div>
+          <details id="coverSwapMissed" class="settings-desc" hidden>
+            <summary>Covers not found</summary>
+            <div id="coverSwapMissedList" style="white-space:pre-line; margin-top:8px"></div>
+          </details>
         </div>
 
         <div class="settings-row settings-row--col">
           <div class="settings-title">Credits</div>
-          <div class="settings-desc">Album details and artwork are supplied by <a href="https://open.spotify.com" target="_blank" rel="noopener">Spotify</a>, and tapping an album's artwork opens it there. Release dates and artists for unreleased albums come from <a href="https://musicbrainz.org" target="_blank" rel="noopener">MusicBrainz</a>, whose core data is public domain. <a href="privacy.html" target="_blank" rel="noopener">Privacy &amp; terms</a></div>
+          <div class="settings-desc">Album details and artwork are supplied by <a href="https://open.spotify.com" target="_blank" rel="noopener">Spotify</a>, and tapping an album's artwork opens it there. Release dates and artists for unreleased albums come from <a href="https://musicbrainz.org" target="_blank" rel="noopener">MusicBrainz</a>, whose core data is public domain. Covers in the Archive and Get Physical come from the <a href="https://coverartarchive.org" target="_blank" rel="noopener">Cover Art Archive</a> once swapped. <a href="privacy.html" target="_blank" rel="noopener">Privacy &amp; terms</a></div>
         </div>
 
         <div class="settings-row settings-row--col">
@@ -508,7 +512,7 @@
     </div>
   </div>
 
-  <script src="logic.js?v=103"></script>
-  <script src="app.js?v=103"></script>
+  <script src="logic.js?v=104"></script>
+  <script src="app.js?v=104"></script>
 </body>
 </html>

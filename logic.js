@@ -167,6 +167,7 @@ function sanitizeAlbum(raw) {
   };
   if (Number.isFinite(raw.shelfFullSince)) album.shelfFullSince = raw.shelfFullSince;
   if (Number.isFinite(raw.shelfSince)) album.shelfSince = raw.shelfSince;
+  if (Number.isFinite(raw.coverRetryAt)) album.coverRetryAt = raw.coverRetryAt;
   return album;
 }
 
@@ -432,10 +433,34 @@ function applyDetailsEdit(a, { artist, releaseDate }) {
   return changed;
 }
 
-// ─── Open-source cover check (a measurement only; nothing about an album changes) ─────────────
-// Asks: for albums that have left the Shelf, could LPQ find a cover from open sources instead of Spotify?
-// Outcomes: found | noCover | ambiguous (several possible matches) | noMatch | busy (MusicBrainz didn't answer).
-const COVER_OUTCOMES = ['found', 'noCover', 'ambiguous', 'noMatch', 'busy'];
+// ─── Free covers for albums that have left the Shelf ─────────────────────────────────────────
+// Spotify's artwork may only be kept for a while, so once an album is only in the Archive or
+// only on Get Physical its cover is swapped for one from the Cover Art Archive (found through
+// MusicBrainz). The swap itself is in app.js; the rules for what and when are here.
+const FREE_COVER_PREFIX = 'https://coverartarchive.org/';
+const COVER_RETRY_NO_MATCH_MS = 30 * 24 * 60 * 60 * 1000;
+const COVER_RETRY_NO_IMAGE_MS = 24 * 60 * 60 * 1000;
+
+const isFreeCover = a => typeof a?.art === 'string' && a.art.startsWith(FREE_COVER_PREFIX);
+
+// null for anything that isn't a MusicBrainz ID, so nothing odd can end up in an image address.
+function freeCoverUrl(mbid) {
+  return /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(mbid || '') ? `${FREE_COVER_PREFIX}release-group/${mbid}/front-500` : null;
+}
+
+// Archived, or kept only on Get Physical. An album still on the Shelf or in Pre-Releases doesn't count.
+const hasLeftShelf = a => !!(a && a.title && (a.archived || a.detached));
+
+function coversDue(albums, now = Date.now()) {
+  return albums.filter(a => hasLeftShelf(a) && !isFreeCover(a) && !(a.coverRetryAt > now));
+}
+
+function coverProgress(albums) {
+  const left = albums.filter(hasLeftShelf);
+  const swapped = left.filter(isFreeCover).length;
+  const unmatched = left.filter(a => !isFreeCover(a) && a.coverRetryAt);
+  return { total: left.length, swapped, unmatched, waiting: left.length - swapped - unmatched.length };
+}
 
 // Matching for covers is looser than chooseAlbumDetails: a cover for "Album" is right for
 // "Album (Deluxe Edition)" too. Versions that are different records keep their name,
@@ -483,34 +508,4 @@ function chooseCoverMatch(title, artist, year, candidates) {
   if (list.length > 1 && year) narrow(c => (c.date || '').slice(0, 4) === String(year));
   if (!list.length) return { status: 'none' };
   return list.length === 1 ? { status: 'match', pick: list[0] } : { status: 'choose' };
-}
-
-// Albums in the Archive or on the Get Physical list.
-function coverCheckAlbums(albums) {
-  return albums.filter(a => a && a.title && (a.archived || a.vinyl));
-}
-
-function emptyCoverCounts() {
-  return Object.fromEntries(COVER_OUTCOMES.map(k => [k, 0]));
-}
-
-function addCoverOutcome(counts, outcome) {
-  if (COVER_OUTCOMES.includes(outcome)) counts[outcome] += 1;
-  return counts;
-}
-
-// Reads stored results defensively: only whole numbers for known outcomes, at most the last 10 runs.
-function sanitizeCoverTrial(raw) {
-  const clean = c => {
-    const out = emptyCoverCounts();
-    for (const k of COVER_OUTCOMES) { const n = Number(c?.[k]); if (Number.isInteger(n) && n >= 0 && n < 1e6) out[k] = n; }
-    return out;
-  };
-  const runs = Array.isArray(raw?.runs) ? raw.runs.slice(-10).map(r => ({ at: Number.isFinite(r?.at) ? r.at : 0, counts: clean(r?.counts) })) : [];
-  return { runs, moves: clean(raw?.moves) };
-}
-
-function describeCoverCounts(c) {
-  const total = COVER_OUTCOMES.reduce((n, k) => n + c[k], 0);
-  return `Cover found ${c.found} · no cover ${c.noCover} · several matches ${c.ambiguous} · no match ${c.noMatch} · MusicBrainz busy ${c.busy} (of ${total})`;
 }

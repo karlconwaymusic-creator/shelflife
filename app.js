@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = 'v103'; // bump alongside sw.js CACHE and the ?v= query strings in index.html
+const APP_VERSION = 'v104'; // bump alongside sw.js CACHE and the ?v= query strings in index.html
 
 // ─── State ────────────────────────────────────────────────────────────────────
 let albums = [];
@@ -273,91 +273,111 @@ async function autoFillFromMusicBrainz(a) {
   return r.status === 'match' ? fillMissingDetails(a, r.pick) : false;
 }
 
-// ─── Open-source cover check ───────────────────────────────────────────────────
-// A measurement, not a feature: could LPQ find a cover from open sources (MusicBrainz
-// + the Cover Art Archive) for albums that have left the Shelf? Nothing about an album
-// is changed or stored except these counts. Runs when tapped in Settings, and quietly
-// whenever an album is archived. See privacy.html.
-const COVER_TRIAL_KEY = 'lpq-cover-trial';
-const readCoverTrial = () => { try { return sanitizeCoverTrial(JSON.parse(localStorage.getItem(COVER_TRIAL_KEY) || 'null')); } catch { return sanitizeCoverTrial(null); } };
-const writeCoverTrial = t => { try { localStorage.setItem(COVER_TRIAL_KEY, JSON.stringify(t)); } catch {} };
+// ─── Free covers ─────────────────────────────────────────────────────────────────
+// Swaps Spotify's artwork for a Cover Art Archive cover once an album has left the Shelf
+// (rules in logic.js). Waits for a tap on Start in Settings, then works in the background a
+// few albums at a time while LPQ is open, and carries on for albums that leave the Shelf later.
+const COVER_SWAP_KEY = 'lpq-cover-swap';
+const COVER_BATCH = 10;
+const COVER_TICK_MS = 60 * 1000;
+const COVER_BUSY_PAUSE_MS = 3 * 60 * 1000;
+const coverBusyAt = new Map(); // album id → when MusicBrainz last didn't answer, so others go first
+let coverSwapRunning = false;
+let coverPausedUntil = 0;
+const coverSwapOn = () => localStorage.getItem(COVER_SWAP_KEY) === 'on';
 
-// Does the Cover Art Archive have a front cover for this MusicBrainz release group?
-// Loaded as an image, the way the app would show it, so it also proves the browser can fetch it.
-function coverImageExists(mbid) {
+// Load the cover before using it, so an album never ends up with a broken picture.
+function imageLoads(url) {
   return new Promise(resolve => {
     const img = new Image();
     const done = ok => { clearTimeout(timer); img.onload = img.onerror = null; resolve(ok); };
-    const timer = setTimeout(() => done(false), 12000);
+    const timer = setTimeout(() => done(false), 20000);
     img.onload = () => done(true);
     img.onerror = () => done(false);
-    img.src = `https://coverartarchive.org/release-group/${encodeURIComponent(mbid)}/front-250`;
+    img.src = url;
   });
 }
 
-// One album → one outcome. Only a single clear match counts as found/noCover.
-async function checkOpenCover(a) {
+// { status: 'found', url } | { status: 'noMatch' | 'noImage' | 'busy' }
+async function findFreeCover(a) {
   let r = { status: 'none' };
   for (const q of coverQueries(a.title, a.artist)) {
     const candidates = await searchMusicBrainz(q.title, q.artist);
-    if (candidates === null) return 'busy';
+    if (candidates === null) return { status: 'busy' };
     r = chooseCoverMatch(a.title, a.artist, (a.releaseDate || a.year || '').slice(0, 4), candidates);
     if (r.status !== 'none') break;
   }
-  if (r.status === 'none') return 'noMatch';
-  if (r.status === 'choose') return 'ambiguous';
-  return (await coverImageExists(r.pick.id)) ? 'found' : 'noCover';
+  const url = r.status === 'match' ? freeCoverUrl(r.pick.id) : null;
+  if (!url) return { status: 'noMatch' };
+  return (await imageLoads(url)) ? { status: 'found', url } : { status: 'noImage' };
 }
 
-function renderCoverTrial(progress) {
-  const out = document.getElementById('coverTrialOut');
-  if (!out) return;
-  const t = readCoverTrial();
-  const lines = [];
-  if (progress) lines.push(progress);
-  const last = t.runs[t.runs.length - 1];
-  if (last) lines.push(`Last check (${new Date(last.at).toLocaleDateString()}): ${describeCoverCounts(last.counts)}`);
-  const moved = describeCoverCounts(t.moves);
-  if (!/\(of 0\)/.test(moved)) lines.push(`Albums moved off the Shelf since: ${moved}`);
-  out.textContent = lines.join('\n');
+// Change the picture where it is on screen, without redrawing the lists (which would lose the scroll position).
+function showNewCover(a) {
+  const cells = [...$archiveGrid.children, ...$vinylList.children].filter(el => el.dataset.id === a.id);
+  if (cells.some(el => !el.querySelector('img'))) { renderArchive(); renderVinyl(); return; }
+  for (const el of cells) el.querySelector('img').src = a.art;
 }
 
-let coverTrialRunning = false;
-async function runCoverTrial() {
-  if (coverTrialRunning) return;
-  const list = coverCheckAlbums(albums);
-  const btn = document.getElementById('coverTrialRun');
-  if (!list.length) { renderCoverTrial('Nothing to check yet: there are no albums in the Archive or Get Physical.'); return; }
-  coverTrialRunning = true;
-  btn.disabled = true;
-  const counts = emptyCoverCounts();
+async function runCoverSwap() {
+  if (coverSwapRunning || !coverSwapOn() || document.hidden || !navigator.onLine || Date.now() < coverPausedUntil) return;
+  const batch = coversDue(albums).sort((x, y) => (coverBusyAt.get(x.id) || 0) - (coverBusyAt.get(y.id) || 0)).slice(0, COVER_BATCH);
+  if (!batch.length) return;
+  coverSwapRunning = true;
+  let busyInARow = 0;
   try {
-    for (let i = 0; i < list.length; i++) {
-      renderCoverTrial(`Checking ${i + 1} of ${list.length}…`);
-      addCoverOutcome(counts, await checkOpenCover(list[i]).catch(() => 'busy'));
-      await new Promise(r => setTimeout(r, 1200)); // MusicBrainz asks for about one request a second
+    for (const { id, title } of batch) {
+      if (!coverSwapOn()) break;
+      const before = albums.find(x => x.id === id);
+      if (!hasLeftShelf(before)) continue;
+      const r = await findFreeCover(before);
+      const a = albums.find(x => x.id === id); // it may have been restored, deleted or replaced meanwhile
+      if (!coverSwapOn()) break;
+      if (!hasLeftShelf(a) || a.title !== title) continue;
+      if (r.status === 'busy') {
+        coverBusyAt.set(id, Date.now());
+        if (++busyInARow >= 3) { coverPausedUntil = Date.now() + COVER_BUSY_PAUSE_MS; break; }
+      } else {
+        busyInARow = 0;
+        if (r.status === 'found') { a.art = r.url; delete a.coverRetryAt; showNewCover(a); }
+        else a.coverRetryAt = Date.now() + (r.status === 'noMatch' ? COVER_RETRY_NO_MATCH_MS : COVER_RETRY_NO_IMAGE_MS);
+        save();
+      }
+      renderCoverSwap();
+      await new Promise(res => setTimeout(res, 1200)); // MusicBrainz asks for about one request a second
     }
-    const t = readCoverTrial();
-    t.runs.push({ at: Date.now(), counts });
-    t.runs = t.runs.slice(-10);
-    writeCoverTrial(t);
-    renderCoverTrial(`Done. ${describeCoverCounts(counts)}`);
+  } catch (err) {
+    console.warn('[LPQ] cover swap stopped:', err);
   } finally {
-    coverTrialRunning = false;
-    btn.disabled = false;
+    coverSwapRunning = false;
+    renderCoverSwap();
   }
 }
 
-// When an album leaves the Shelf, note quietly whether a cover would have been found.
-async function recordCoverTrialMove(a) {
-  try {
-    if (!navigator.onLine || !a?.title) return;
-    const outcome = await checkOpenCover(a);
-    const t = readCoverTrial();
-    addCoverOutcome(t.moves, outcome);
-    writeCoverTrial(t);
-    renderCoverTrial();
-  } catch {}
+function renderCoverSwap() {
+  const on = coverSwapOn();
+  const { total, swapped, unmatched, waiting } = coverProgress(albums);
+  document.getElementById('coverSwapBtn').textContent = on ? 'Pause' : 'Start swapping covers';
+  let text = total ? `${swapped} of ${total} covers swapped` : 'No albums to swap yet';
+  if (unmatched.length) text += ` · ${unmatched.length} not found`;
+  if (on && waiting) text += Date.now() < coverPausedUntil ? ' · MusicBrainz is busy, trying again in a few minutes' : ` · ${waiting} to go`;
+  document.getElementById('coverSwapStatus').textContent = text;
+  const $missed = document.getElementById('coverSwapMissed');
+  $missed.hidden = !unmatched.length;
+  document.getElementById('coverSwapMissedList').textContent = unmatched.map(a => `${a.title} – ${a.artist || 'Unknown artist'}`).join('\n');
+}
+
+function bindCoverSwap() {
+  localStorage.removeItem('lpq-cover-trial'); // left over from the trial
+  document.getElementById('coverSwapBtn').addEventListener('click', () => {
+    if (coverSwapOn()) localStorage.removeItem(COVER_SWAP_KEY);
+    else { localStorage.setItem(COVER_SWAP_KEY, 'on'); coverPausedUntil = 0; }
+    renderCoverSwap();
+    runCoverSwap();
+  });
+  renderCoverSwap();
+  setTimeout(runCoverSwap, 5000);
+  setInterval(() => { renderCoverSwap(); runCoverSwap(); }, COVER_TICK_MS);
 }
 
 // ─── Spotify album lookup ─────────────────────────────────────────────────────
@@ -1000,7 +1020,6 @@ function archiveAlbum(id) {
   save();
   checkPreReleases(); // shelf slot just freed up — promote a waiting release, if any
   render();
-  recordCoverTrialMove(a); // measurement only: would an open-source cover have been found?
 }
 
 function restoreAlbum(id) {
@@ -1523,8 +1542,7 @@ function bindEvents() {
   bindSearchEvents();
   bindSwipeNav();
   bindBackup();
-  document.getElementById('coverTrialRun').addEventListener('click', runCoverTrial);
-  renderCoverTrial();
+  bindCoverSwap();
   document.getElementById('diagRun').addEventListener('click', () => {
     const v = document.getElementById('diagUrl').value.trim();
     if (v) runLookupDiagnostics(v);

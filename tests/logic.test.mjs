@@ -11,7 +11,7 @@ const NAMES = [
   'uid', 'localISODate', 'isPreRelease', 'formatReleaseDate', 'extractAlbumId', 'toSpotifyUri',
   'normAlbumKey', 'albumLocation', 'albumSection', 'isAlbumOrEp', 'toSearchResult', 'cleanStr',
   'sanitizeAlbum', 'sanitizeSettings', 'parseBackup', 'describeBackup', 
-  'shopSearchUrl', 'shelfStart', 'shelfAgeText', 'vintedSearchUrl', 'vintedIntentUrl', 'applyPreReleaseRules', 'tracksSuggestUnreleased', 'trustedReleaseDate', 'isPreReleaseResult', 'usableReleaseDate', 'dateMayBeFuture', 'chooseAlbumDetails', 'fillMissingDetails', 'applyDetailsEdit', 'findExistingIn', 'mergeAlbums', 'stripEdition', 'coverQueries', 'chooseCoverMatch', 'coverCheckAlbums', 'emptyCoverCounts', 'addCoverOutcome', 'sanitizeCoverTrial', 'describeCoverCounts',
+  'shopSearchUrl', 'shelfStart', 'shelfAgeText', 'vintedSearchUrl', 'vintedIntentUrl', 'applyPreReleaseRules', 'tracksSuggestUnreleased', 'trustedReleaseDate', 'isPreReleaseResult', 'usableReleaseDate', 'dateMayBeFuture', 'chooseAlbumDetails', 'fillMissingDetails', 'applyDetailsEdit', 'findExistingIn', 'mergeAlbums', 'stripEdition', 'coverQueries', 'chooseCoverMatch', 'isFreeCover', 'freeCoverUrl', 'hasLeftShelf', 'coversDue', 'coverProgress',
 ];
 const src = fs.readFileSync(new URL('../logic.js', import.meta.url), 'utf8');
 // Run in this process's own context so objects it creates compare cleanly in assertions.
@@ -565,31 +565,37 @@ test('applyDetailsEdit: saves artist and date, re-checks the label, ignores bad 
   assert.equal(a.artist.length, 300);
 });
 
-// ─── Open-source cover check ─────────────────────────────────────────────────────
-test('coverCheckAlbums: only Archive and Get Physical albums, never the Shelf or Pre-Releases', () => {
+// ─── Free covers ─────────────────────────────────────────────────────────────────
+const MBID = '11111111-1111-4111-8111-111111111111';
+const FREE = `https://coverartarchive.org/release-group/${MBID}/front-500`;
+
+test('coversDue: only albums that have left the Shelf, not yet swapped, and not recently tried', () => {
   const list = [
     album({ title: 'On shelf' }), pre({ title: 'Coming' }),
-    album({ title: 'Archived', archived: true }), album({ title: 'Wishlist', vinyl: true }),
-    album({ title: 'Detached', vinyl: true, detached: true }), album({ title: '', archived: true }),
+    album({ title: 'On shelf and wishlist', vinyl: true }), pre({ title: 'Coming and wishlist', vinyl: true }),
+    album({ title: 'Archived', archived: true }), album({ title: 'Archived wishlist', archived: true, vinyl: true }),
+    album({ title: 'Wishlist only', vinyl: true, detached: true }),
+    album({ title: 'Done', archived: true, art: FREE }),
+    album({ title: 'Tried', archived: true, coverRetryAt: 2000 }), album({ title: 'Try again', archived: true, coverRetryAt: 500 }),
   ];
-  assert.deepEqual(L.coverCheckAlbums(list).map(a => a.title), ['Archived', 'Wishlist', 'Detached']);
+  assert.deepEqual(L.coversDue(list, 1000).map(a => a.title), ['Archived', 'Archived wishlist', 'Wishlist only', 'Try again']);
 });
 
-test('cover counts: tally, ignore unknown outcomes, describe', () => {
-  const c = L.emptyCoverCounts();
-  ['found', 'found', 'busy', 'noCover', 'bogus'].forEach(o => L.addCoverOutcome(c, o));
-  assert.deepEqual(c, { found: 2, noCover: 1, ambiguous: 0, noMatch: 0, busy: 1 });
-  assert.match(L.describeCoverCounts(c), /Cover found 2 .* no cover 1 .* busy 1 \(of 4\)/);
+test('coverProgress: counts add up and names what was not found', () => {
+  const p = L.coverProgress([album(), album({ archived: true, art: FREE }), album({ archived: true, art: 'https://i.scdn.co/x' }), album({ title: 'Lost', archived: true, coverRetryAt: 5 })]);
+  assert.deepEqual([p.total, p.swapped, p.waiting, p.unmatched.map(a => a.title)], [3, 1, 1, ['Lost']]);
 });
 
-test('sanitizeCoverTrial: survives junk, keeps whole numbers and the last 10 runs', () => {
-  assert.deepEqual(L.sanitizeCoverTrial(null), { runs: [], moves: L.emptyCoverCounts() });
-  const raw = { runs: Array.from({ length: 12 }, (_, i) => ({ at: i + 1, counts: { found: i, busy: -3, noCover: 'x', ambiguous: 1.5 } })), moves: { found: 3, bogus: 9 } };
-  const t = L.sanitizeCoverTrial(raw);
-  assert.equal(t.runs.length, 10);
-  assert.equal(t.runs[0].at, 3, 'oldest two dropped');
-  assert.deepEqual(t.runs[9].counts, { found: 11, noCover: 0, ambiguous: 0, noMatch: 0, busy: 0 });
-  assert.deepEqual(t.moves, { found: 3, noCover: 0, ambiguous: 0, noMatch: 0, busy: 0 });
+test('freeCoverUrl: only for a real MusicBrainz ID', () => {
+  assert.equal(L.freeCoverUrl(MBID), FREE);
+  for (const bad of ['', null, 'abc', `${MBID}/../x`, `x${MBID}`]) assert.equal(L.freeCoverUrl(bad), null);
+  assert.equal(L.isFreeCover({ art: 'https://coverartarchive.org.evil.example/x' }), false);
+});
+
+test('a backup keeps swapped covers and retry times', () => {
+  const a = L.sanitizeAlbum(album({ archived: true, art: FREE, coverRetryAt: 123 }));
+  assert.deepEqual([a.art, a.coverRetryAt], [FREE, 123]);
+  assert.equal('coverRetryAt' in L.sanitizeAlbum(album({ coverRetryAt: 'soon' })), false);
 });
 
 // ─── Cover matching (looser than chooseAlbumDetails) ─────────────────────────────
