@@ -14,8 +14,8 @@
   <circle cx="256" cy="256" r="118" fill="none" stroke="#222" stroke-width="1.5"/>
   <circle cx="256" cy="256" r="102" fill="none" stroke="#1f1f1f" stroke-width="1.5"/>
 
-  <!-- Center label (Spotify green) -->
-  <circle cx="256" cy="256" r="76" fill="#1db954"/>
+  <!-- Center label (amber) -->
+  <circle cx="256" cy="256" r="76" fill="#f2a93b"/>
 
   <!-- Subtle label ring -->
   <circle cx="256" cy="256" r="72" fill="none" stroke="rgba(0,0,0,0.15)" stroke-width="2"/>

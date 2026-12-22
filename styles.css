@@ -9,8 +9,8 @@
   --text:      #f2f2f7;
   --text2:     #aeaeb2;
   --text3:     #48484a;
-  --accent:    #1db954;
-  --accent-hi: #22d460;
+  --accent:    #f2a93b;
+  --accent-hi: #ffbd57;
   --radius:    10px;
   --safe-b:    env(safe-area-inset-bottom, 0px);
   --safe-t:    env(safe-area-inset-top, 0px);
@@ -787,7 +787,7 @@ main { padding: 0; }
   caret-color: var(--accent);
 }
 .input::placeholder { color: var(--text3); }
-.input:focus        { outline: none; border-color: rgba(29,185,84,0.5); }
+.input:focus        { outline: none; border-color: rgba(242,169,59,0.5); }
 .input.error        { border-color: rgba(255,69,58,0.8); }
 .input.error:focus  { border-color: rgb(255,69,58); }
 
@@ -989,7 +989,7 @@ main { padding: 0; }
 }
 .search-row:hover .search-row__body { background: rgba(255,255,255,0.04); }
 .search-row__radio:checked + .search-row__body {
-  background: rgba(29,185,84,0.12);
+  background: rgba(242,169,59,0.12);
   border-color: var(--accent);
 }
 .search-row__radio:focus-visible + .search-row__body {
@@ -1113,7 +1113,7 @@ main { padding: 0; }
 .settings-btn:active { transform: scale(0.97); }
 .settings-btn--primary { background: var(--accent); color: #000; }
 .settings-btn[disabled] { opacity: 0.5; cursor: default; }
-.backup-status.is-due { color: #ffb340; }
+.backup-status.is-due { color: #ff8f7a; }
 .import-panel {
   margin-top: 6px;
   padding: 14px;
@@ -1167,7 +1167,7 @@ main { padding: 0; }
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
 }
-.suggest-btn[aria-pressed="true"] { background: rgba(29,185,84,0.12); border-color: var(--accent); }
+.suggest-btn[aria-pressed="true"] { background: rgba(242,169,59,0.12); border-color: var(--accent); }
 .settings-desc a { color: var(--accent); }
 
 /* ─── Spotify logo (official white full logo, unaltered; 72px wide = above the 70px minimum) ─── */

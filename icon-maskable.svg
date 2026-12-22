@@ -14,6 +14,6 @@
   <circle cx="256" cy="256" r="114" fill="none" stroke="#1f1f1f" stroke-width="1.5"/>
 
   <!-- Center label -->
-  <circle cx="256" cy="256" r="72" fill="#1db954"/>
+  <circle cx="256" cy="256" r="72" fill="#f2a93b"/>
   <circle cx="256" cy="256" r="17" fill="#0d0d0d"/>
 </svg>
