@@ -1,13 +1,13 @@
 // LPQ service worker — network-first for app shell, network-only for external images
-const CACHE = 'lpq-v106';
+const CACHE = 'lpq-v107';
 const COVERS = 'lpq-covers'; // free covers: kept across versions
 const SHELL = [
   './',
   './index.html',
   './privacy.html',
-  './styles.css?v=106',
-  './logic.js?v=106',
-  './app.js?v=106',
+  './styles.css?v=107',
+  './logic.js?v=107',
+  './app.js?v=107',
   './manifest.json',
   './icon.svg',
   './spotify-logo-white.svg',

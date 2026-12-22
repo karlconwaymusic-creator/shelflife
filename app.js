@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = 'v106'; // bump alongside sw.js CACHE and the ?v= query strings in index.html
+const APP_VERSION = 'v107'; // bump alongside sw.js CACHE and the ?v= query strings in index.html
 
 // ─── State ────────────────────────────────────────────────────────────────────
 let albums = [];
@@ -2147,6 +2147,7 @@ function renderSearchResults(results, q) {
     radio.value = String(i);
     radio.className = 'search-row__radio visually-hidden';
     radio.disabled = !!existing;
+    radio.setAttribute('aria-label', [r.title, r.artist, r.year, existing && `already in ${albumLocation(existing)}`].filter(Boolean).join(', ')); // without the link's words
 
     const body = document.createElement('div');
     body.className = 'search-row__body';
@@ -2171,9 +2172,29 @@ function renderSearchResults(results, q) {
     meta.innerHTML =
       `<div class="search-row__title">${esc(r.title)}</div>` +
       `<div class="search-row__artist">${esc(r.artist)}</div>` +
+      `<div class="search-row__foot">` +
       (notOut && r.releaseDate && r.releaseDate > today
         ? `<div class="search-row__year search-row__year--soon">Out ${esc(formatReleaseDate(r.releaseDate))}</div>`
-        : (r.year ? `<div class="search-row__year">${esc(r.year)}</div>` : ''));
+        : (r.year ? `<div class="search-row__year">${esc(r.year)}</div>` : '')) +
+      `</div>`;
+
+    // Spotify's terms ask for a link back to each album shown. Tapping it opens Spotify
+    // and doesn't select the row. Albums already in the Archive or Get Physical get none, as
+    // those are only for listening to once they're back on the Shelf.
+    const leftShelf = !!existing && ['Archive', 'Get Physical'].includes(albumLocation(existing));
+    if (SPOTIFY_URL_OK.test(r.spotifyUrl) && !leftShelf) {
+      const link = document.createElement('a');
+      link.className = 'search-row__link';
+      link.href = r.spotifyUrl;
+      link.textContent = 'Open on Spotify';
+      link.setAttribute('aria-label', `Open ${r.title} on Spotify`);
+      link.addEventListener('click', e => {
+        e.preventDefault();
+        e.stopPropagation();
+        window.location.href = toSpotifyUri(r.spotifyUrl);
+      });
+      meta.lastElementChild.appendChild(link);
+    }
 
     body.append(art, meta);
     if (existing) {

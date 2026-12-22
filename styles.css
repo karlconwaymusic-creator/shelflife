@@ -1034,6 +1034,17 @@ main { padding: 0; }
   margin-top: 3px;
 }
 .search-row__year--soon { color: var(--accent); font-weight: 600; }
+/* Sits on the year's line; the padding makes it easier to hit without making the row taller */
+.search-row__foot { display: flex; align-items: baseline; gap: 12px; }
+.search-row__link {
+  font-size: 0.8rem;
+  color: var(--text2);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  white-space: nowrap;
+  padding: 10px 12px;
+  margin: -10px -12px;
+}
 
 .search-row__added {
   display: flex;
@@ -1172,7 +1183,6 @@ main { padding: 0; }
 
 /* ─── Spotify logo (official white full logo, unaltered; 72px wide = above the 70px minimum) ─── */
 .spotify-logo { display: block; width: 72px; height: auto; }
-.spotify-logo--menu { margin-left: auto; }
 /* Credit shows only while Spotify results or a Spotify preview are on screen */
 .spotify-credit {
   display: none;
@@ -1187,7 +1197,6 @@ main { padding: 0; }
 #searchPane:has(#searchResults:not([hidden]), #albumPreview:not([hidden])) .spotify-credit { display: flex; }
 
 .context-btn > span { flex: 1 1 auto; min-width: 0; }
-.context-btn > .spotify-logo--menu { flex: 0 0 auto; }
 
 /* Logo sitting in the sentence as its last word ("…listen on [Spotify]"), not pushed to the right edge */
 .context-btn > span:has(+ .spotify-logo--inline) { flex: 0 1 auto; }
