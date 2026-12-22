@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = 'v105'; // bump alongside sw.js CACHE and the ?v= query strings in index.html
+const APP_VERSION = 'v106'; // bump alongside sw.js CACHE and the ?v= query strings in index.html
 
 // ─── State ────────────────────────────────────────────────────────────────────
 let albums = [];
@@ -67,6 +67,7 @@ async function backfillYears() {
   const needsData = albums.filter(a =>
     a.spotifyUrl &&
     !a.spotifyUrl.includes('/prerelease/') &&
+    !a.freeText && // its details come from MusicBrainz now, so don't mix Spotify's back in
     (!a.year || !a.releaseDate || !a.artist)
   );
   if (!needsData.length) return;
@@ -275,13 +276,16 @@ async function autoFillFromMusicBrainz(a) {
 }
 
 // ─── Free covers ─────────────────────────────────────────────────────────────────
-// Swaps Spotify's artwork for a Cover Art Archive cover once an album has left the Shelf
+// Swaps Spotify's artwork for a Cover Art Archive cover, and its artist, title and date for
+// MusicBrainz's, once an album has left the Shelf
 // (rules in logic.js). Waits for a tap on Start in Settings, then works in the background a
 // few albums at a time while LPQ is open, and carries on for albums that leave the Shelf later.
 const COVER_SWAP_KEY = 'lpq-cover-swap';
 const COVER_RULES_KEY = 'lpq-cover-rules';
 const COVER_RULES = '2'; // raise when the matching improves, so "not found" albums are looked up again
 const COVER_BATCH = 10;
+const TEXT_BATCH = 25; // the most the Worker accepts in one go
+const textNotFound = new Set(); // IDs MusicBrainz no longer has; not asked for again until LPQ reopens
 const COVER_TICK_MS = 60 * 1000;
 const COVER_BUSY_PAUSE_MS = 3 * 60 * 1000;
 const coverBusyAt = new Map(); // album id → when MusicBrainz last didn't answer, so others go first
@@ -301,7 +305,7 @@ function imageLoads(url) {
   });
 }
 
-// { status: 'found', url } | { status: 'noMatch' | 'noImage' | 'busy' }
+// { status: 'found', url, pick } | { status: 'noMatch' | 'noImage' | 'busy' }
 async function findFreeCover(a) {
   let r = { status: 'none' };
   for (const q of coverQueries(a.title, a.artist)) {
@@ -312,7 +316,7 @@ async function findFreeCover(a) {
   }
   const url = r.status === 'match' ? freeCoverUrl(r.pick.id) : null;
   if (!url) return { status: 'noMatch' };
-  return (await imageLoads(url)) ? { status: 'found', url } : { status: 'noImage' };
+  return (await imageLoads(url)) ? { status: 'found', url, pick: r.pick } : { status: 'noImage' };
 }
 
 // Change the picture where it is on screen, without redrawing the lists (which would lose the scroll position).
@@ -322,13 +326,50 @@ function showNewCover(a) {
   for (const el of cells) el.querySelector('img').src = a.art;
 }
 
+// The same for the words. A row's heading for screen readers changes too.
+function showNewDetails(a) {
+  for (const el of [...$archiveGrid.children, ...$vinylList.children].filter(el => el.dataset.id === a.id)) {
+    const inArchive = el.parentElement === $archiveGrid;
+    el.setAttribute('aria-label', `${a.title} by ${a.artist}${inArchive ? ', archived' : ''}`);
+    const meta = el.querySelector(inArchive ? '.archive-row-meta' : '.vinyl-meta'); // none in the mosaic
+    if (meta) meta.innerHTML = inArchive ? archiveMetaHtml(a) : vinylMetaHtml(a);
+  }
+  if (pendingContextId === a.id) { $ctxTitle.textContent = a.title; $ctxArtist.textContent = buildCtxSub(a); }
+}
+
+// Up to 25 albums per question, as their MusicBrainz IDs are known from their covers.
+async function runTextSwap() {
+  for (;;) {
+    const ids = [...new Set(textsDue(albums).map(freeCoverId))].filter(id => !textNotFound.has(id)).slice(0, TEXT_BATCH);
+    if (!ids.length || !coverSwapOn()) return;
+    let results;
+    try {
+      const res = await fetch(`${SPOTIFY_PROXY}/mb/albums?` + new URLSearchParams({ ids: ids.join() }), { signal: AbortSignal.timeout(20000) });
+      if (!res.ok) return; // busy: the next round tries again
+      results = (await res.json()).results || [];
+    } catch { return; }
+    if (!coverSwapOn()) return;
+    const byId = new Map(results.map(r => [r.id, r]));
+    for (const a of textsDue(albums)) { // looked up afresh: some may have been restored or deleted meanwhile
+      const id = freeCoverId(a);
+      if (ids.includes(id) && applyFreeText(a, byId.get(id))) showNewDetails(a);
+    }
+    const left = new Set(textsDue(albums).map(freeCoverId));
+    ids.filter(id => left.has(id)).forEach(id => textNotFound.add(id));
+    save();
+    renderCoverSwap();
+    await new Promise(res => setTimeout(res, 1200));
+  }
+}
+
 async function runCoverSwap() {
   if (coverSwapRunning || !coverSwapOn() || document.hidden || !navigator.onLine || Date.now() < coverPausedUntil) return;
-  const batch = coversDue(albums).sort((x, y) => (coverBusyAt.get(x.id) || 0) - (coverBusyAt.get(y.id) || 0)).slice(0, COVER_BATCH);
-  if (!batch.length) return;
+  if (!coversDue(albums).length && !textsDue(albums).some(a => !textNotFound.has(freeCoverId(a)))) return;
   coverSwapRunning = true;
   let busyInARow = 0;
   try {
+    await runTextSwap();
+    const batch = coversDue(albums).sort((x, y) => (coverBusyAt.get(x.id) || 0) - (coverBusyAt.get(y.id) || 0)).slice(0, COVER_BATCH);
     for (const { id, title } of batch) {
       if (!coverSwapOn()) break;
       const before = albums.find(x => x.id === id);
@@ -342,7 +383,7 @@ async function runCoverSwap() {
         if (++busyInARow >= 3) { coverPausedUntil = Date.now() + COVER_BUSY_PAUSE_MS; break; }
       } else {
         busyInARow = 0;
-        if (r.status === 'found') { a.art = r.url; delete a.coverRetryAt; showNewCover(a); }
+        if (r.status === 'found') { a.art = r.url; delete a.coverRetryAt; showNewCover(a); if (applyFreeText(a, r.pick)) showNewDetails(a); }
         else a.coverRetryAt = Date.now() + (r.status === 'noMatch' ? COVER_RETRY_NO_MATCH_MS : COVER_RETRY_NO_IMAGE_MS);
         save();
       }
@@ -359,11 +400,12 @@ async function runCoverSwap() {
 
 function renderCoverSwap() {
   const on = coverSwapOn();
-  const { total, swapped, unmatched, waiting } = coverProgress(albums);
-  document.getElementById('coverSwapBtn').textContent = on ? 'Pause' : 'Start swapping covers';
+  const { total, swapped, unmatched, waiting, texts } = coverProgress(albums);
+  document.getElementById('coverSwapBtn').textContent = on ? 'Pause' : 'Start swapping';
   let text = total ? `${swapped} of ${total} covers swapped` : 'No albums to swap yet';
   if (unmatched.length) text += ` · ${unmatched.length} not found`;
   if (on && waiting) text += Date.now() < coverPausedUntil ? ' · MusicBrainz is busy, trying again in a few minutes' : ` · ${waiting} to go`;
+  if (swapped) text += ` · details switched for ${texts}`;
   document.getElementById('coverSwapStatus').textContent = text;
   const $missed = document.getElementById('coverSwapMissed');
   $missed.hidden = !unmatched.length;
@@ -860,6 +902,18 @@ function renderShelf() {
   }
 }
 
+// Functions rather than consts: the first render runs before this line is reached.
+function vinylMetaHtml(a) {
+  return `<div class="vinyl-title">${esc(a.title)}</div>` +
+    `<div class="vinyl-artist">${esc(a.artist)}</div>` +
+    (a.year ? `<div class="vinyl-year">${esc(a.year)}</div>` : '');
+}
+
+function archiveMetaHtml(a) {
+  return `<div class="archive-row-title">${esc(a.title)}</div>` +
+    `<div class="archive-row-artist">${esc(a.artist)}</div>`;
+}
+
 function renderVinyl() {
   const vinyl = albums.filter(a => a.vinyl);
   $vinylList.innerHTML = '';
@@ -890,10 +944,7 @@ function renderVinyl() {
 
     const meta = document.createElement('div');
     meta.className = 'vinyl-meta';
-    meta.innerHTML =
-      `<div class="vinyl-title">${esc(a.title)}</div>` +
-      `<div class="vinyl-artist">${esc(a.artist)}</div>` +
-      (a.year ? `<div class="vinyl-year">${esc(a.year)}</div>` : '');
+    meta.innerHTML = vinylMetaHtml(a);
 
     row.append(art, meta);
     $vinylList.appendChild(row);
@@ -944,9 +995,7 @@ function renderArchive() {
     if (isList) {
       const meta = document.createElement('div');
       meta.className = 'archive-row-meta';
-      meta.innerHTML =
-        `<div class="archive-row-title">${esc(a.title)}</div>` +
-        `<div class="archive-row-artist">${esc(a.artist)}</div>`;
+      meta.innerHTML = archiveMetaHtml(a);
       item.appendChild(meta);
     }
 

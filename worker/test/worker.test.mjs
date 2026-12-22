@@ -246,6 +246,20 @@ test('mb: a single artist\'s other names are passed on', async () => {
   assert.deepEqual((await (await worker.fetch(mbReq({ title: 'Fudge' }), MB_ENV)).json()).results[0].artistAliases, ['Fake 100']);
 });
 
+test('mb: several known albums can be asked for at once by ID', async () => {
+  const A = '11111111-2222-3333-4444-555555555555', B = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  const { worker, calls } = await setup(() => mbOk([mbGroup({ id: A }), mbGroup({ id: B })]));
+  const res = await worker.fetch(mbReq({ ids: `${B},${A},${A}` }), MB_ENV);
+  assert.deepEqual((await res.json()).results.map(r => r.id), [A, B]);
+  const u = new URL(calls[0].url).searchParams;
+  assert.equal(u.get('query'), `rgid:(${A} OR ${B})`);
+  assert.equal(u.get('limit'), '2');
+  for (const bad of ['', 'x', `${A},x`, `${A}) OR title:x`, Array.from({ length: 26 }, (_, i) => A.slice(0, -2) + String(i + 10)).join()]) {
+    assert.equal((await worker.fetch(mbReq({ ids: bad }), MB_ENV)).status, 400, bad.slice(0, 40));
+  }
+  assert.equal(calls.length, 1);
+});
+
 test('mb: other failures pass through as clean errors', async () => {
   let { worker } = await setup(() => new Response('nope', { status: 500 }));
   let res = await worker.fetch(mbReq({ title: 'Fudge' }), MB_ENV);

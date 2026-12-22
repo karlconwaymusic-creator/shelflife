@@ -3,7 +3,7 @@
 // fetch itself, and exposes read-only endpoints to the LPQ app:
 //   GET /album/:id          -> Spotify GET /v1/albums/:id   (body passed through)
 //   GET /search?q=&limit=   -> Spotify GET /v1/search?type=album
-//   GET /mb/albums?title=&artist=&limit=
+//   GET /mb/albums?title=&artist=&limit=   (or ?ids=a,b,c for up to 25 known albums)
 //                           -> MusicBrainz release-group search, trimmed to the
 //                              fields LPQ uses (needs no Spotify credentials)
 // Only origins listed in ALLOWED_ORIGINS (comma-separated) are served.
@@ -159,17 +159,35 @@ function normalizeMbGroup(g) {
   };
 }
 
-async function handleMusicBrainz(url, env, cors) {
+const MB_MAX_IDS = 25;
+const MB_ID_RE = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+// What to ask MusicBrainz: { key, query, limit }, or null if the request makes no sense.
+function mbQuestion(url) {
+  if (url.searchParams.has('ids')) {
+    const ids = [...new Set(url.searchParams.get('ids').toLowerCase().split(',').filter(Boolean))].sort();
+    if (!ids.length || ids.length > MB_MAX_IDS || !ids.every(id => MB_ID_RE.test(id))) return null;
+    return { key: `ids|${ids.join()}`, query: `rgid:(${ids.join(' OR ')})`, limit: ids.length };
+  }
   const title = (url.searchParams.get('title') || '').trim();
   const artist = (url.searchParams.get('artist') || '').trim();
-  if (!title || title.length > 200 || artist.length > 200) return json({ error: 'invalid_query' }, 400, cors);
+  if (!title || title.length > 200 || artist.length > 200) return null;
   const limit = Math.min(Math.max(parseInt(url.searchParams.get('limit') || '5', 10) || 5, 1), 10);
 
-  const key = `${title.toLowerCase()}|${artist.toLowerCase()}|${limit}`;
+  return {
+    key: `${title.toLowerCase()}|${artist.toLowerCase()}|${limit}`,
+    query: `releasegroup:${luceneQuote(title)}` + (artist ? ` AND artist:${luceneQuote(artist)}` : ''),
+    limit,
+  };
+}
+
+async function handleMusicBrainz(url, env, cors) {
+  const question = mbQuestion(url);
+  if (!question) return json({ error: 'invalid_query' }, 400, cors);
+  const { key, query, limit } = question;
   const hit = mbCache.get(key);
   if (hit && Date.now() - hit.at < MB_CACHE_TTL_MS) return json(hit.body, 200, cors);
 
-  const query = `releasegroup:${luceneQuote(title)}` + (artist ? ` AND artist:${luceneQuote(artist)}` : '');
   const target = `${MB_URL}?${new URLSearchParams({ query, fmt: 'json', limit: String(limit) })}`;
   const gap = Number.isFinite(Number(env.MB_MIN_GAP_MS)) && env.MB_MIN_GAP_MS !== undefined ? Number(env.MB_MIN_GAP_MS) : 1100;
   const retryDelay = env.MB_RETRY_MS !== undefined ? Number(env.MB_RETRY_MS) : 1500;

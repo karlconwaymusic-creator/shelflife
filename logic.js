@@ -168,6 +168,7 @@ function sanitizeAlbum(raw) {
   if (Number.isFinite(raw.shelfFullSince)) album.shelfFullSince = raw.shelfFullSince;
   if (Number.isFinite(raw.shelfSince)) album.shelfSince = raw.shelfSince;
   if (Number.isFinite(raw.coverRetryAt)) album.coverRetryAt = raw.coverRetryAt;
+  if (raw.freeText === true) album.freeText = true;
   return album;
 }
 
@@ -459,7 +460,25 @@ function coverProgress(albums) {
   const left = albums.filter(hasLeftShelf);
   const swapped = left.filter(isFreeCover).length;
   const unmatched = left.filter(a => !isFreeCover(a) && a.coverRetryAt);
-  return { total: left.length, swapped, unmatched, waiting: left.length - swapped - unmatched.length };
+  const texts = left.filter(a => isFreeCover(a) && a.freeText).length;
+  return { total: left.length, swapped, unmatched, waiting: left.length - swapped - unmatched.length, texts };
+}
+
+// The same goes for the artist, title and date: once an album has a free cover we know which
+// MusicBrainz album it is (the ID is in the cover's address), so its public-domain details
+// replace Spotify's. `freeText` marks the ones that are done.
+const freeCoverId = a => (isFreeCover(a) && /\/release-group\/([0-9a-f-]{36})\//i.exec(a.art)?.[1].toLowerCase()) || null;
+const textsDue = albums => albums.filter(a => hasLeftShelf(a) && !a.freeText && freeCoverId(a));
+
+// MusicBrainz uses typographic quotes and hyphens, which shop searches may not understand.
+const plainPunctuation = s => (s || '').replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"').replace(/[\u2010\u2011]/g, '-').trim();
+
+function applyFreeText(a, pick) {
+  const title = plainPunctuation(pick?.title), artist = plainPunctuation(pick?.artist);
+  if (!title || !artist) return false;
+  const date = /^\d{4}(-\d{2}(-\d{2})?)?$/.test(pick.date || '') ? pick.date : null;
+  Object.assign(a, { title, artist, releaseDate: date, year: date ? date.slice(0, 4) : null, freeText: true });
+  return true;
 }
 
 // Matching for covers is looser than chooseAlbumDetails: a cover for "Album" is right for

@@ -11,7 +11,7 @@ const NAMES = [
   'uid', 'localISODate', 'isPreRelease', 'formatReleaseDate', 'extractAlbumId', 'toSpotifyUri',
   'normAlbumKey', 'albumLocation', 'albumSection', 'isAlbumOrEp', 'toSearchResult', 'cleanStr',
   'sanitizeAlbum', 'sanitizeSettings', 'parseBackup', 'describeBackup', 
-  'shopSearchUrl', 'shelfStart', 'shelfAgeText', 'vintedSearchUrl', 'vintedIntentUrl', 'applyPreReleaseRules', 'tracksSuggestUnreleased', 'trustedReleaseDate', 'isPreReleaseResult', 'usableReleaseDate', 'dateMayBeFuture', 'chooseAlbumDetails', 'fillMissingDetails', 'applyDetailsEdit', 'findExistingIn', 'mergeAlbums', 'stripEdition', 'coverQueries', 'chooseCoverMatch', 'isFreeCover', 'freeCoverUrl', 'hasLeftShelf', 'coversDue', 'coverProgress',
+  'shopSearchUrl', 'shelfStart', 'shelfAgeText', 'vintedSearchUrl', 'vintedIntentUrl', 'applyPreReleaseRules', 'tracksSuggestUnreleased', 'trustedReleaseDate', 'isPreReleaseResult', 'usableReleaseDate', 'dateMayBeFuture', 'chooseAlbumDetails', 'fillMissingDetails', 'applyDetailsEdit', 'findExistingIn', 'mergeAlbums', 'stripEdition', 'coverQueries', 'chooseCoverMatch', 'isFreeCover', 'freeCoverUrl', 'hasLeftShelf', 'coversDue', 'coverProgress', 'freeCoverId', 'textsDue', 'applyFreeText',
 ];
 const src = fs.readFileSync(new URL('../logic.js', import.meta.url), 'utf8');
 // Run in this process's own context so objects it creates compare cleanly in assertions.
@@ -592,6 +592,33 @@ test('freeCoverUrl: only for a real MusicBrainz ID', () => {
   assert.equal(L.isFreeCover({ art: 'https://coverartarchive.org.evil.example/x' }), false);
 });
 
+test('textsDue: only albums that have left the Shelf with a free cover and are not done', () => {
+  const list = [
+    album({ title: 'Shelf', art: FREE }), album({ title: 'Due', archived: true, art: FREE }), album({ title: 'Wishlist only', vinyl: true, detached: true, art: FREE }),
+    album({ title: 'Done', archived: true, art: FREE, freeText: true }), album({ title: 'Spotify cover', archived: true, art: 'https://i.scdn.co/x' }), album({ title: 'None', archived: true }),
+  ];
+  assert.deepEqual(L.textsDue(list).map(a => a.title), ['Due', 'Wishlist only']);
+  assert.equal(L.freeCoverId(list[1]), MBID.toLowerCase());
+  assert.deepEqual([L.coverProgress(list).swapped, L.coverProgress(list).texts], [3, 1]);
+});
+
+test('applyFreeText: replaces artist, title and date, and keeps everything else', () => {
+  const a = album({ title: 'Made Up (Deluxe)', artist: 'Fake, Other', year: '2020', releaseDate: '2020-01-02', label: 'Some Label', spotifyUrl: 'https://open.spotify.com/album/x', archived: true, vinyl: true, art: FREE });
+  const before = { ...a };
+  assert.equal(L.applyFreeText(a, { title: 'Made \u201CUp\u201D Ain\u2019t', artist: 'Fake & Other', date: '1982-05' }), true);
+  assert.deepEqual(a, { ...before, title: 'Made "Up" Ain\'t', artist: 'Fake & Other', year: '1982', releaseDate: '1982-05', freeText: true });
+  assert.equal(L.sanitizeAlbum(a).freeText, true, 'survives a backup');
+});
+
+test('applyFreeText: no date clears the old one; a useless answer changes nothing', () => {
+  const a = album({ year: '2020', releaseDate: '2020-01-02' });
+  L.applyFreeText(a, { title: 'X', artist: 'Y', date: null });
+  assert.deepEqual([a.year, a.releaseDate], [null, null]);
+  const b = album({ title: 'Keep' }), copy = { ...b };
+  for (const bad of [undefined, {}, { title: 'X', artist: '' }, { title: ' ', artist: 'Y' }]) assert.equal(L.applyFreeText(b, bad), false);
+  assert.deepEqual(b, copy);
+});
+
 test('a backup keeps swapped covers and retry times', () => {
   const a = L.sanitizeAlbum(album({ archived: true, art: FREE, coverRetryAt: 123 }));
   assert.deepEqual([a.art, a.coverRetryAt], [FREE, 123]);
@@ -656,4 +683,12 @@ test('coverQueries: a second question only when it would differ', () => {
   assert.deepEqual(L.coverQueries('Made Up (Deluxe Edition)', 'Fake Band'), [{ title: 'Made Up', artist: 'Fake Band' }, { title: 'Made Up', artist: '' }]);
   assert.deepEqual(L.coverQueries('Made Up', ''), [{ title: 'Made Up', artist: '' }]);
   assert.deepEqual(L.coverQueries('Salt & Sand', 'Fake One, Fake Two'), [{ title: 'Salt & Sand', artist: 'Fake One, Fake Two' }, { title: 'Salt and Sand', artist: 'Fake One' }, { title: 'Salt & Sand', artist: '' }]);
+});
+
+// ─── app.js start-up ───────────────────────────────────────────────────────────
+test('app.js: no helper is defined as a const below init(), which draws the lists before that line runs', () => {
+  const app = fs.readFileSync(new URL('../app.js', import.meta.url), 'utf8');
+  const start = app.indexOf('(function init()');
+  assert.ok(start > 0);
+  assert.deepEqual(app.slice(start).match(/^(const|let) \w+ = (async )?(\([^)]*\)|\w+) =>.*/gm) || [], []);
 });
