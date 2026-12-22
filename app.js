@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = 'v101'; // bump alongside sw.js CACHE and the ?v= query strings in index.html
+const APP_VERSION = 'v102'; // bump alongside sw.js CACHE and the ?v= query strings in index.html
 
 // ─── State ────────────────────────────────────────────────────────────────────
 let albums = [];
@@ -297,8 +297,13 @@ function coverImageExists(mbid) {
 
 // One album → one outcome. Only a single clear match counts as found/noCover.
 async function checkOpenCover(a) {
-  const r = await lookupAlbumDetails(a.title, a.artist || '', false);
-  if (r.status === 'error') return 'busy';
+  let r = { status: 'none' };
+  for (const q of coverQueries(a.title, a.artist)) {
+    const candidates = await searchMusicBrainz(q.title, q.artist);
+    if (candidates === null) return 'busy';
+    r = chooseCoverMatch(a.title, a.artist, (a.releaseDate || a.year || '').slice(0, 4), candidates);
+    if (r.status !== 'none') break;
+  }
   if (r.status === 'none') return 'noMatch';
   if (r.status === 'choose') return 'ambiguous';
   return (await coverImageExists(r.pick.id)) ? 'found' : 'noCover';

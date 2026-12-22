@@ -11,7 +11,7 @@ const NAMES = [
   'uid', 'localISODate', 'isPreRelease', 'formatReleaseDate', 'extractAlbumId', 'toSpotifyUri',
   'normAlbumKey', 'albumLocation', 'albumSection', 'isAlbumOrEp', 'toSearchResult', 'cleanStr',
   'sanitizeAlbum', 'sanitizeSettings', 'parseBackup', 'describeBackup', 
-  'shopSearchUrl', 'shelfStart', 'shelfAgeText', 'vintedSearchUrl', 'vintedIntentUrl', 'applyPreReleaseRules', 'tracksSuggestUnreleased', 'trustedReleaseDate', 'isPreReleaseResult', 'usableReleaseDate', 'dateMayBeFuture', 'chooseAlbumDetails', 'fillMissingDetails', 'applyDetailsEdit', 'findExistingIn', 'mergeAlbums', 'coverCheckAlbums', 'emptyCoverCounts', 'addCoverOutcome', 'sanitizeCoverTrial', 'describeCoverCounts',
+  'shopSearchUrl', 'shelfStart', 'shelfAgeText', 'vintedSearchUrl', 'vintedIntentUrl', 'applyPreReleaseRules', 'tracksSuggestUnreleased', 'trustedReleaseDate', 'isPreReleaseResult', 'usableReleaseDate', 'dateMayBeFuture', 'chooseAlbumDetails', 'fillMissingDetails', 'applyDetailsEdit', 'findExistingIn', 'mergeAlbums', 'stripEdition', 'coverQueries', 'chooseCoverMatch', 'coverCheckAlbums', 'emptyCoverCounts', 'addCoverOutcome', 'sanitizeCoverTrial', 'describeCoverCounts',
 ];
 const src = fs.readFileSync(new URL('../logic.js', import.meta.url), 'utf8');
 // Run in this process's own context so objects it creates compare cleanly in assertions.
@@ -590,4 +590,42 @@ test('sanitizeCoverTrial: survives junk, keeps whole numbers and the last 10 run
   assert.equal(t.runs[0].at, 3, 'oldest two dropped');
   assert.deepEqual(t.runs[9].counts, { found: 11, noCover: 0, ambiguous: 0, noMatch: 0, busy: 0 });
   assert.deepEqual(t.moves, { found: 3, noCover: 0, ambiguous: 0, noMatch: 0, busy: 0 });
+});
+
+// ─── Cover matching (looser than chooseAlbumDetails) ─────────────────────────────
+const mbg = (id, title, artist, o = {}) => ({ id, title, artist, primaryType: 'Album', secondaryTypes: [], date: '2001-01-01', score: 100, ...o });
+const coverOf = (title, artist, cands, year = '') => { const r = L.chooseCoverMatch(title, artist, year, cands); return r.pick?.id || r.status; };
+
+test('stripEdition: drops edition wording only', () => {
+  for (const t of ['Made Up (Deluxe Edition)', 'Made Up (2011 Remaster)', 'Made Up - Remastered', 'Made Up [Expanded]', 'Made Up (Deluxe) [2011 Remaster]']) assert.equal(L.stripEdition(t), 'Made Up', t);
+  for (const t of ["Made Up (Someone's Version)", 'Made Up (Live)', 'Made Up (Live Deluxe Edition)', 'Made - Up', '(Deluxe)', 'Deluxe', '']) assert.equal(L.stripEdition(t), t, t);
+});
+
+test('chooseCoverMatch: finds the album despite edition, "&", EP and artist wording', () => {
+  assert.equal(coverOf('Made Up (Deluxe Edition)', 'Fake Band', [mbg('a', 'Made Up', 'Fake Band')]), 'a');
+  assert.equal(coverOf('Salt & Sand', 'Fake Band', [mbg('a', 'Salt and Sand', 'The Fake Band')]), 'a');
+  assert.equal(coverOf('Made Up EP', 'Fake Band', [mbg('a', 'Made Up', 'Fake Band', { primaryType: 'EP' })]), 'a');
+  assert.equal(coverOf('Made Up', 'Fake One, Fake Two', [mbg('a', 'Made Up', 'Fake One and Fake Two')]), 'a');
+});
+
+test('chooseCoverMatch: never settles for a different record', () => {
+  assert.equal(coverOf('Made Up', 'Fake Band', [mbg('a', "Made Up (Someone's Version)", 'Fake Band')]), 'none');
+  assert.equal(coverOf('Made Up', 'Fake Band', [mbg('a', 'Made Up (Live)', 'Fake Band')]), 'none');
+  assert.equal(coverOf('Made Up EP', 'Fake Band', [mbg('a', 'Made Up', 'Fake Band')]), 'none', 'the album is not the EP');
+  assert.equal(coverOf('Made Up', 'Air', [mbg('a', 'Made Up', 'Fairground')]), 'none', 'part of a word is not the artist');
+  assert.equal(coverOf('Made Up', 'Fake Band', [mbg('a', 'Made Up', 'Fake Band', { primaryType: 'Single' })]), 'none');
+  assert.equal(coverOf('夜', 'Fake Band', [mbg('a', '朝', 'Fake Band')]), 'none', 'other scripts are compared as written');
+  assert.equal(coverOf('夜', 'Fake Band', [mbg('a', '夜', 'Fake Band')]), 'a');
+});
+
+test('chooseCoverMatch: the year settles a tie, otherwise it is left undecided', () => {
+  const two = [mbg('a', 'Fake Band', 'Fake Band', { date: '1994-05-10' }), mbg('b', 'Fake Band', 'Fake Band', { date: '2001-05-15' })];
+  assert.equal(coverOf('Fake Band', 'Fake Band', two, '2001'), 'b');
+  assert.equal(coverOf('Fake Band', 'Fake Band', two, '2015'), 'choose');
+  assert.equal(coverOf('Made Up', 'Fake Band', [mbg('a', 'Made Up (Deluxe)', 'Fake Band'), mbg('b', 'Made Up', 'Fake Band')]), 'b');
+});
+
+test('coverQueries: a second question only when it would differ', () => {
+  assert.deepEqual(L.coverQueries('Made Up (Deluxe Edition)', 'Fake Band'), [{ title: 'Made Up', artist: 'Fake Band' }]);
+  assert.deepEqual(L.coverQueries('Salt & Sand', 'Fake One, Fake Two'), [{ title: 'Salt & Sand', artist: 'Fake One, Fake Two' }, { title: 'Salt and Sand', artist: 'Fake One' }]);
 });

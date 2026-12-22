@@ -437,6 +437,54 @@ function applyDetailsEdit(a, { artist, releaseDate }) {
 // Outcomes: found | noCover | ambiguous (several possible matches) | noMatch | busy (MusicBrainz didn't answer).
 const COVER_OUTCOMES = ['found', 'noCover', 'ambiguous', 'noMatch', 'busy'];
 
+// Matching for covers is looser than chooseAlbumDetails: a cover for "Album" is right for
+// "Album (Deluxe Edition)" too. Versions that are different records keep their name,
+// e.g. "(Live)" or "(Someone's Version)".
+const EDITION_WORDS = /\b(deluxe|remaster(ed)?|expanded|anniversary|bonus|reissued?|edition|explicit|mono|stereo)\b/i;
+
+function stripEdition(title) {
+  let t = (title || '').trim();
+  for (;;) {
+    const m = t.match(/^(.+?)\s*[([]([^()[\]]*)[)\]]$/) || t.match(/^(.+)\s[-–—]\s(.+)$/);
+    if (!m || !EDITION_WORDS.test(m[2]) || /\blive\b/i.test(m[2])) return t;
+    t = m[1].trim();
+  }
+}
+
+const coverKey = s => normAlbumKey((s || '').replace(/&/g, ' and ')) || (s || '').trim().toLowerCase(); // titles in other scripts have no a-z key
+const artistKey = s => coverKey(s).split(' ').filter(w => w !== 'and').join(' ');
+const withoutEp = k => k.replace(/ ep$/, '');
+
+// What to ask MusicBrainz: the plain title first, then (only if that finds nothing)
+// "&" and "and" swapped and just the first-named artist.
+function coverQueries(title, artist) {
+  const t = stripEdition(title).replace(/\s+EP$/i, '');
+  const a = (artist || '').trim();
+  const t2 = t.includes('&') ? t.replace(/\s*&\s*/g, ' and ') : t.replace(/\s+and\s+/gi, ' & ');
+  const a2 = a.split(',')[0].trim();
+  const first = { title: t, artist: a };
+  return t2 === t && a2 === a ? [first] : [first, { title: t2, artist: a2 }];
+}
+
+// { status: 'match'|'choose'|'none', pick? }. The year only settles a tie, such as two self-titled albums.
+function chooseCoverMatch(title, artist, year, candidates) {
+  const want = coverKey(stripEdition(title));
+  const wantArtist = artistKey(artist);
+  const sameArtist = got => !wantArtist || (!!got && (` ${got} `.includes(` ${wantArtist} `) || ` ${wantArtist} `.includes(` ${got} `)));
+  let list = (candidates || []).filter(c => {
+    if (!c || !c.id || !c.title || !c.artist || c.primaryType === 'Single') return false;
+    if (normAlbumKey(c.artist) === 'various artists' || !sameArtist(artistKey(c.artist))) return false;
+    const got = coverKey(stripEdition(c.title));
+    return got === want || (c.primaryType === 'EP' && withoutEp(got) === withoutEp(want));
+  });
+  list = list.filter((c, i) => list.findIndex(x => x.id === c.id) === i);
+  const narrow = test => { const kept = list.filter(test); if (kept.length) list = kept; };
+  if (list.length > 1) narrow(c => coverKey(c.title) === coverKey(title));
+  if (list.length > 1 && year) narrow(c => (c.date || '').slice(0, 4) === String(year));
+  if (!list.length) return { status: 'none' };
+  return list.length === 1 ? { status: 'match', pick: list[0] } : { status: 'choose' };
+}
+
 // Albums in the Archive or on the Get Physical list.
 function coverCheckAlbums(albums) {
   return albums.filter(a => a && a.title && (a.archived || a.vinyl));
@@ -464,5 +512,5 @@ function sanitizeCoverTrial(raw) {
 
 function describeCoverCounts(c) {
   const total = COVER_OUTCOMES.reduce((n, k) => n + c[k], 0);
-  return `Cover found ${c.found} · no cover ${c.noCover} · several matches ${c.ambiguous} · not on MusicBrainz ${c.noMatch} · MusicBrainz busy ${c.busy} (of ${total})`;
+  return `Cover found ${c.found} · no cover ${c.noCover} · several matches ${c.ambiguous} · no match ${c.noMatch} · MusicBrainz busy ${c.busy} (of ${total})`;
 }
