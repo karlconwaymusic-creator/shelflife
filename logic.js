@@ -16,8 +16,8 @@ const SETTINGS_DEFAULTS = {
 
 // Backup (export / import) limits and the rules for what an import may contain.
 const BACKUP_VERSION    = 1;
-const BACKUP_MAX_BYTES  = 100 * 1024 * 1024; // photos of owned records make up nearly all of it
-const PHOTO_MAX_CHARS   = 3 * 1024 * 1024;   // one photo as text; LPQ's own are around 200,000
+const BACKUP_MAX_BYTES  = 300 * 1024 * 1024; // photos of owned records make up nearly all of it
+const PHOTO_MAX_CHARS   = 3 * 1024 * 1024;   // one photo as text; LPQ keeps its own well under this
 const BACKUP_MAX_ALBUMS = 2000;
 const DAY_MS            = 24 * 60 * 60 * 1000;
 const BACKUP_NUDGE_MS        = 30 * DAY_MS; // remind when the last backup is this old...
@@ -371,10 +371,10 @@ function stalePhotoIds(records, albums, snapshotAlbums, now = Date.now()) {
   return records.filter(r => !used.has(r.id) && now - (r.at || 0) > DAY_MS).map(r => r.id);
 }
 
-// The middle square of a picture.
-function centreSquare(w, h) {
-  const size = Math.min(w, h);
-  return { x: (w - size) / 2, y: (h - size) / 2, size };
+// The size of a whole picture once its longer side is at most `max`. Never enlarged.
+function fitWithin(w, h, max) {
+  const scale = Math.min(1, max / Math.max(w, h));
+  return { w: Math.max(1, Math.round(w * scale)), h: Math.max(1, Math.round(h * scale)) };
 }
 
 // ─── Duplicates and import merging ────────────────────────────────────────────

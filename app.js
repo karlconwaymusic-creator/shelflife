@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = 'v110'; // bump alongside sw.js CACHE and the ?v= query strings in index.html
+const APP_VERSION = 'v111'; // bump alongside sw.js CACHE and the ?v= query strings in index.html
 
 // ─── State ────────────────────────────────────────────────────────────────────
 let albums = [];
@@ -330,7 +330,7 @@ async function findFreeCover(a) {
 function showNewCover(a) {
   const cells = [...$archiveGrid.children, ...$vinylList.children, ...$gotGrid.children].filter(el => el.dataset.id === a.id);
   if (cells.some(el => !el.querySelector('img'))) { renderArchive(); renderVinyl(); return; }
-  for (const el of cells) el.querySelector('img').src = el.parentElement === $gotGrid ? gotCover(a) : a.art;
+  for (const el of cells) el.querySelector('img').src = a.art;
 }
 
 // The same for the words. A row's heading for screen readers changes too.
@@ -638,6 +638,8 @@ const $ctxShelfAge   = document.getElementById('contextShelfAge');
 const $ctxGot        = document.getElementById('ctxGot');
 const $ctxGotFormat  = document.getElementById('ctxGotFormat');
 const $ctxGotFormatLbl = document.getElementById('ctxGotFormatLabel');
+const $photoView     = document.getElementById('photoView');
+const $photoImg      = document.getElementById('photoImg');
 const $ctxPhotoTake  = document.getElementById('ctxPhotoTake');
 const $ctxPhotoPick  = document.getElementById('ctxPhotoPick');
 const $ctxPhotoClear = document.getElementById('ctxPhotoClear');
@@ -961,7 +963,8 @@ function discSvg(format) {
 // ─── Photos of your own copies ────────────────────────────────────────────────
 // Pictures are too big for localStorage, so they live in the browser's database and the
 // album only holds the id. Nothing is uploaded; they leave the phone only in a backup.
-const PHOTO_SIZE = 800; // px, square: sharp on a phone at about 100-150 KB
+const PHOTO_SIZE  = 1400;            // px, longer side: fills a phone screen sharply
+const PHOTO_BYTES = 1.5 * 1024 * 1024; // a busier picture is squeezed harder, so a backup can always hold it
 
 function openPhotoDb() {
   photoDb ||= new Promise((resolve, reject) => {
@@ -1002,24 +1005,26 @@ async function loadPhotos() {
   } catch (err) { console.warn('[LPQ] Photos unavailable', err); } // normal covers show instead
 }
 
-// Your photo if there is one, otherwise the normal cover.
-function gotCover(a) { return photoUrls.get(a.photo) || a.art; }
-
-// The middle square, shrunk. Redrawing it also drops hidden details such as where it was taken.
+// The whole picture, shrunk. Redrawing it also drops hidden details such as where it was taken.
 async function shrinkPhoto(file) {
   const url = URL.createObjectURL(file);
   try {
     const img = new Image();
     img.src = url;
     await img.decode();
-    const { x, y, size } = centreSquare(img.naturalWidth, img.naturalHeight);
+    const { w, h } = fitWithin(img.naturalWidth, img.naturalHeight, PHOTO_SIZE);
     const canvas = document.createElement('canvas');
-    canvas.width = canvas.height = Math.min(PHOTO_SIZE, Math.round(size));
+    canvas.width = w;
+    canvas.height = h;
     const g = canvas.getContext('2d');
     g.imageSmoothingQuality = 'high';
-    g.drawImage(img, x, y, size, size, 0, 0, canvas.width, canvas.height);
-    const blob = await new Promise(done => canvas.toBlob(done, 'image/jpeg', 0.82));
-    if (!blob) throw new Error('Could not shrink the photo');
+    g.drawImage(img, 0, 0, w, h);
+    let blob;
+    for (const quality of [0.82, 0.6, 0.4]) {
+      blob = await new Promise(done => canvas.toBlob(done, 'image/jpeg', quality));
+      if (!blob) throw new Error('Could not shrink the photo');
+      if (blob.size <= PHOTO_BYTES) break;
+    }
     return blob;
   } finally { URL.revokeObjectURL(url); }
 }
@@ -1033,7 +1038,16 @@ async function usePhoto(id, file) {
   try { await savePhotos([{ id: photo, blob, at: Date.now() }]); }
   catch { showToast('Couldn\'t save the photo — is your phone full?'); return; }
   if (!albums.find(a => a.id === id)?.got) return; // left Got in the meantime
-  changePhysical(id, a => { a.photo = photo; }, 'Photo added');
+  changePhysical(id, a => { a.photo = photo; }, 'Photo added — tap the cover to see it');
+}
+
+// The photo on its own, whole. A <dialog> so Android's back button and Escape close it.
+function openPhoto(a) {
+  $photoImg.src = photoUrls.get(a.photo);
+  $photoImg.alt = `Your copy of ${a.title} by ${a.artist}`;
+  document.getElementById('photoCaption').innerHTML = gotMetaHtml(a);
+  $photoView.showModal();
+  $photoView.focus(); // not the X, which would get an outline
 }
 
 function blobToText(blob) {
@@ -1092,23 +1106,26 @@ function renderGot(getCount) {
     const sleeve = document.createElement('div');
     sleeve.className = 'got-sleeve';
     sleeve.innerHTML = discSvg(a.gotFormat);
-    const cover = gotCover(a);
-    if (cover) {
+    if (a.art) {
       const img = document.createElement('img');
       img.className = 'got-cover';
-      const own = photoUrls.has(a.photo); // already on the phone, so show it at once without a blank flash
-      img.loading  = own ? 'eager' : 'lazy';
-      img.decoding = own ? 'sync' : 'async';
-      img.src = cover;
+      img.src = a.art;
       img.alt = '';
+      img.loading = 'lazy';
       img.width  = 640;
       img.height = 640;
+      img.decoding = 'async';
       sleeve.prepend(img);
     } else {
       const noArt = document.createElement('div');
       noArt.className = 'got-cover got-cover--empty';
       noArt.textContent = '♪';
       sleeve.prepend(noArt);
+    }
+    if (photoUrls.has(a.photo)) {
+      card.classList.add('got-card--photo');
+      card.setAttribute('aria-label', card.getAttribute('aria-label') + ', tap to see your photo');
+      sleeve.insertAdjacentHTML('beforeend', '<span class="got-camera"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg></span>');
     }
     const meta = document.createElement('div');
     meta.className = 'got-meta';
@@ -1416,9 +1433,8 @@ function openContextMenu(id) {
   if (!a) return;
   pendingContextId = id;
 
-  const cover = onGotSide() ? gotCover(a) : a.art;
-  if (cover) {
-    $ctxArtImg.src    = cover;
+  if (a.art) {
+    $ctxArtImg.src    = a.art;
     $ctxArtImg.hidden = false;
     $ctxNoArt.hidden  = true;
   } else {
@@ -1778,7 +1794,7 @@ function bindSwipeNav() {
     const t = e.touches[0];
     if (t.clientX < SWIPE_EDGE_PX || t.clientX > window.innerWidth - SWIPE_EDGE_PX) return;
     if (e.target.closest('input, textarea, select, button, [contenteditable]')) return;
-    if ($overlay.classList.contains('visible') || !$modal.hidden || !$editSheet.hidden || !$contextMenu.hidden) return;
+    if ($photoView.open || $overlay.classList.contains('visible') || !$modal.hidden || !$editSheet.hidden || !$contextMenu.hidden) return;
     swipeStart = { x: t.clientX, y: t.clientY, at: Date.now() };
   }, { passive: true });
 
@@ -1921,11 +1937,14 @@ function bindEvents() {
   $sideGet.addEventListener('click', () => setPhysicalSide('get'));
   $sideGot.addEventListener('click', () => setPhysicalSide('got'));
   bindLongPress($gotGrid, '.got-card');
-  $gotGrid.addEventListener('click', e => { // nothing to buy or play here, so a tap opens the menu
+  $gotGrid.addEventListener('click', e => { // a tap shows your photo, or the menu if there isn't one
     if (lpFired) { lpFired = false; return; }
-    const card = e.target.closest('.got-card');
-    if (card) openContextMenu(card.dataset.id);
+    const a = albums.find(x => x.id === e.target.closest('.got-card')?.dataset.id);
+    if (!a) return;
+    if (photoUrls.has(a.photo)) openPhoto(a);
+    else openContextMenu(a.id);
   });
+  $photoView.addEventListener('click', () => $photoView.close());
 
   const gotAction = (btn, change, message) => btn.addEventListener('click', () => {
     const id = pendingContextId;
@@ -1936,7 +1955,7 @@ function bindEvents() {
   gotAction($ctxGot, a => markGot(a, settings.preferredFormat, Date.now()), 'Moved to Got');
   gotAction($ctxGotBack, moveBackToGet, 'Moved back to Get');
   gotAction($ctxGotRemove, clearGot, 'Removed from Got');
-  gotAction($ctxPhotoClear, a => { delete a.photo; }, 'Back to the normal cover');
+  gotAction($ctxPhotoClear, a => { delete a.photo; }, 'Photo removed');
   for (const [btn, inputId] of [[$ctxPhotoTake, 'photoCamera'], [$ctxPhotoPick, 'photoGallery']]) {
     const input = document.getElementById(inputId);
     btn.addEventListener('click', () => {

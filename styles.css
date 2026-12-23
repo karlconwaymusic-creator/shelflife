@@ -350,6 +350,39 @@ main { padding: 0; }
 }
 .got-cover--empty { display: flex; align-items: center; justify-content: center; font-size: 2.4rem; color: var(--text3); }
 .got-disc { position: absolute; right: 0; top: 5%; height: 90%; aspect-ratio: 1 / 1; }
+.got-camera {
+  position: absolute; z-index: 2;
+  right: calc(13% + 6px); bottom: 6px;
+  display: flex; padding: 5px;
+  border-radius: 50%;
+  background: rgba(13,13,13,0.72);
+  color: #fff;
+}
+
+/* Your photo, whole, on its own */
+.photo-view {
+  width: 100vw; height: 100vh; height: 100dvh;
+  max-width: none; max-height: none;
+  margin: 0; border: none;
+  padding: calc(56px + var(--safe-t)) 12px calc(24px + var(--safe-b));
+  background: #080808;
+  color: var(--text);
+  overscroll-behavior: contain;
+}
+.photo-view[open] { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; animation: photo-in 0.18s ease; }
+.photo-view:focus { outline: none; }
+@keyframes photo-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .photo-view[open] { animation: none; } }
+.photo-view__img { min-height: 0; max-width: 100%; object-fit: contain; border-radius: 6px; }
+.photo-view__caption { flex: 0 0 auto; text-align: center; max-width: 100%; }
+.photo-view__caption .got-title { font-size: 1.05rem; }
+.photo-view__caption .got-artist { font-size: 0.9rem; }
+.photo-view__close {
+  position: absolute; top: calc(8px + var(--safe-t)); right: 8px;
+  display: flex; padding: 12px;
+  background: none; border: none; color: var(--text2); cursor: pointer;
+}
+
 .got-meta { margin-top: 9px; padding-right: 6px; }
 .got-title  { font-size: 0.92rem; font-weight: 700; line-height: 1.25; overflow-wrap: anywhere; }
 .got-artist { font-size: 0.8rem; color: var(--text2); margin-top: 2px; overflow-wrap: anywhere; }

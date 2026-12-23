@@ -11,7 +11,7 @@ const NAMES = [
   'uid', 'localISODate', 'isPreRelease', 'formatReleaseDate', 'extractAlbumId', 'toSpotifyUri',
   'normAlbumKey', 'albumLocation', 'albumSection', 'isAlbumOrEp', 'toSearchResult', 'cleanStr',
   'sanitizeAlbum', 'sanitizeSettings', 'parseBackup', 'describeBackup', 
-  'shopSearchUrl', 'shelfStart', 'shelfAgeText', 'vintedSearchUrl', 'vintedIntentUrl', 'applyPreReleaseRules', 'tracksSuggestUnreleased', 'trustedReleaseDate', 'isPreReleaseResult', 'usableReleaseDate', 'dateMayBeFuture', 'chooseAlbumDetails', 'fillMissingDetails', 'applyDetailsEdit', 'findExistingIn', 'mergeAlbums', 'stripEdition', 'coverQueries', 'chooseCoverMatch', 'isFreeCover', 'freeCoverUrl', 'hasLeftShelf', 'coversDue', 'coverProgress', 'freeCoverId', 'textsDue', 'applyFreeText', 'markGot', 'clearGot', 'moveBackToGet', 'gotAlbums', 'gotText', 'detachAlbum', 'usedPhotoIds', 'sanitizePhotos', 'stalePhotoIds', 'centreSquare',
+  'shopSearchUrl', 'shelfStart', 'shelfAgeText', 'vintedSearchUrl', 'vintedIntentUrl', 'applyPreReleaseRules', 'tracksSuggestUnreleased', 'trustedReleaseDate', 'isPreReleaseResult', 'usableReleaseDate', 'dateMayBeFuture', 'chooseAlbumDetails', 'fillMissingDetails', 'applyDetailsEdit', 'findExistingIn', 'mergeAlbums', 'stripEdition', 'coverQueries', 'chooseCoverMatch', 'isFreeCover', 'freeCoverUrl', 'hasLeftShelf', 'coversDue', 'coverProgress', 'freeCoverId', 'textsDue', 'applyFreeText', 'markGot', 'clearGot', 'moveBackToGet', 'gotAlbums', 'gotText', 'detachAlbum', 'usedPhotoIds', 'sanitizePhotos', 'stalePhotoIds', 'fitWithin',
 ];
 const src = fs.readFileSync(new URL('../logic.js', import.meta.url), 'utf8');
 // Run in this process's own context so objects it creates compare cleanly in assertions.
@@ -763,10 +763,11 @@ test('stalePhotoIds: only unused pictures older than a day, and never when there
   assert.deepEqual([...L.stalePhotoIds(recs, [], [], now)], []);
 });
 
-test('centreSquare: the middle of tall, wide and square pictures', () => {
-  assert.deepEqual({ ...L.centreSquare(3000, 4000) }, { x: 0, y: 500, size: 3000 });
-  assert.deepEqual({ ...L.centreSquare(4000, 3000) }, { x: 500, y: 0, size: 3000 });
-  assert.deepEqual({ ...L.centreSquare(10, 10) }, { x: 0, y: 0, size: 10 });
+test('fitWithin: whole picture, longer side capped, small ones left alone', () => {
+  assert.deepEqual({ ...L.fitWithin(3000, 4000, 1400) }, { w: 1050, h: 1400 });
+  assert.deepEqual({ ...L.fitWithin(4000, 3000, 1400) }, { w: 1400, h: 1050 });
+  assert.deepEqual({ ...L.fitWithin(800, 800, 1400) }, { w: 800, h: 800 });
+  assert.deepEqual({ ...L.fitWithin(9000, 2, 1400) }, { w: 1400, h: 1 });
 });
 
 // ─── app.js start-up ───────────────────────────────────────────────────────────
